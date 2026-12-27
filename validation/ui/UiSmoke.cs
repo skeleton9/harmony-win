@@ -1,0 +1,232 @@
+using System.Reflection;
+using HarmonyWin.Desktop;
+using LumiShare.Core.Network;
+
+// Deliberately never invoke DesktopProgram.Main, Show, OnShown or Application.Run.
+// Discovery remains stopped. The only tray icon here belongs to the test process.
+internal static class UiSmoke
+{
+    const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    static void Check(bool ok, string label)
+    {
+        if (!ok) throw new InvalidOperationException("FAIL " + label);
+        Console.WriteLine("PASS " + label);
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        string[] paths = Directory.GetFiles(args.Single(), "HarmonyWin-*").Order().ToArray();
+        Check(paths.Select(Path.GetExtension).SequenceEqual([".jpg", ".mp4", ".zip"]), "fixture types");
+        Type type = typeof(MainWindow);
+        using var form = new MainWindow();
+        T Get<T>(string field) => (T)type.GetField(field, Private)!.GetValue(form)!;
+        void Set(string field, object value) => type.GetField(field, Private)!.SetValue(form, value);
+        var tray = Get<NotifyIcon>("tray");
+        var files = Get<Rows>("files");
+        var peers = Get<Rows>("peers");
+        var send = Get<Control>("send");
+        var drop = Get<Control>("drop");
+        var service = Get<TransferService>("service");
+        bool NeverStarted() => !form.Visible && !Get<System.Windows.Forms.Timer>("pulse").Enabled &&
+            new[]{"receiver","discovery"}.All(n=>typeof(TransferService).GetField(n,Private)!.GetValue(service)==null);
+        Check(NeverStarted(), "no window, timer or network startup");
+        Check(tray.Visible && tray.Icon != null && tray.ContextMenuStrip?.Items.Count >= 3, "tray icon and context menu initialized");
+        Check(!send.Enabled && files.Items.Count == 0, "empty list cannot send");
+
+        // Pretend the service is ready, to test selection independently of startup.
+        Set("ready", true);
+        var data = new DataObject(DataFormats.FileDrop, paths);
+        void Drop(Control target)
+        {
+            Check(target.AllowDrop, $"{target.GetType().Name} accepts drops");
+            var e = new DragEventArgs(data, 1, 1, 1, DragDropEffects.Copy, DragDropEffects.None);
+            typeof(Control).GetMethod("OnDragEnter", Private)!.Invoke(target, [e]);
+            Check(e.Effect == DragDropEffects.Copy, "DragEnter negotiated copy");
+            typeof(Control).GetMethod("OnDragDrop", Private)!.Invoke(target, [e]);
+        }
+        Drop(drop);
+        string[] Listed() => files.Items.Cast<Pick>().Select(f=>f.Path).ToArray();
+        Check(Listed().SequenceEqual(paths), "DragDrop added original image, video and archive in order");
+        Drop(files);
+        Drop(form);
+        Check(Listed().SequenceEqual(paths), "duplicate drops did not duplicate files");
+        Check(peers.SelectedIndex == -1 && !send.Enabled, "no device selected, send disabled");
+        peers.Items.Add(new Peer{Id="local-test",Name="fixture",Ip="127.0.0.1",Kind=PeerKind.Phone,Accepts=true});
+        peers.SelectedIndex=0;
+        Check(send.Enabled, "send enabled after explicit device selection");
+        peers.SelectedIndex=-1;
+        Check(!send.Enabled, "send disabled after deselection");
+
+        CheckHistory(form);
+
+        Set("askedAboutTray", true); // suppress first-close balloon on user's desktop
+        var closing = new FormClosingEventArgs(CloseReason.UserClosing, false);
+        type.GetMethod("OnFormClosing", Private)!.Invoke(form, [closing]);
+        Check(closing.Cancel && !form.Visible && !form.IsDisposed && tray.Visible, "user close cancelled, tray retained");
+        Check(NeverStarted(), "no service started during test");
+        service.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        form.Dispose();
+        Check(!tray.Visible, "test tray icon removed on dispose");
+        return 0;
+    }
+
+    static void ClickDelete(Rows list, int index)
+    {
+        var bounds = list.GetItemRectangle(index);
+        var point = new Point(list.ClientSize.Width - list.Px(27), bounds.Top + bounds.Height / 2);
+        Check(list.ClientRectangle.Contains(point) && list.IndexFromPoint(point) == index &&
+            list.IsDeleteColumn(point.X), "delete hit-test matches the intended visible row");
+        typeof(Control).GetMethod("OnMouseClick", Private)!.Invoke(list, [
+            new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)
+        ]);
+    }
+
+    static void CheckScrolling(Rows list, string file, Action clear)
+    {
+        // Hidden controls scroll synchronously. No DoEvents, cursor movement or real desktop input.
+        var items = list.Items;
+        list.Height = list.ItemHeight * 4;
+        var rows = Enumerable.Range(0, 60).Select(i => new Entry(
+            new TransferEvent(false, "test", $"fixture {i}", "完成", 3, 3, true, true, file, [file]),
+            DateTime.Now)).ToArray();
+        items.AddRange(rows);
+        Check(list.TopIndex == 0 && list.GetItemRectangle(0).Top == 0, "long history starts at top");
+        Check(!list.IsDeleteColumn(list.ClientSize.Width - list.Px(6)) &&
+              !list.IsDeleteColumn(list.ClientSize.Width - list.Px(52)),
+            "scrollbar and row body are outside the delete button");
+
+        void Wheel(int delta) => typeof(Control).GetMethod("OnMouseWheel", Private)!.Invoke(list, [
+            new HandledMouseEventArgs(MouseButtons.None, 0, list.Px(32), list.ItemHeight, delta)
+        ]);
+        int Offset() => -list.GetItemRectangle(0).Top;
+        for (int i=0; i<4; i++) Wheel(-30);
+        int fine = Offset();
+        Check(fine > 0, "small wheel deltas accumulate into visible movement");
+        Wheel(-120);
+        Check(Offset() > fine, "normal wheel input advances the viewport");
+        int down = Offset();
+        Wheel(120);
+        Check(Offset() < down, "reverse wheel input scrolls back");
+        using(var canvas=new Bitmap(list.Width,list.Height)){
+            var samples=new List<double>();
+            var timer=new System.Diagnostics.Stopwatch();
+            for(int i=0;i<130;i++){
+                Wheel(i%60<30?-11:11);
+                timer.Restart();
+                list.DrawToBitmap(canvas,list.ClientRectangle);
+                timer.Stop();
+                if(i>=10)samples.Add(timer.Elapsed.TotalMilliseconds);
+            }
+            samples.Sort();
+            Console.WriteLine($"120 offscreen frames: median {samples[60]:F2} ms, p95 {samples[113]:F2} ms");
+            Check(samples.Count==120 && list.TopIndex<items.Count,"120 offscreen list draws under fine scrolling");
+        }
+        Wheel(-120);
+        Wheel(-120);
+        int top = list.TopIndex;
+        int index = top + 1;
+        Check(top > 0 && index + 1 < items.Count, "viewport moved away from first row");
+        var rect = list.GetItemRectangle(index);
+        Check(rect.Height == list.ItemHeight && list.IndexFromPoint(new Point(10, rect.Top)) == index &&
+            list.IndexFromPoint(new Point(10, rect.Bottom - 1)) == index &&
+            list.IndexFromPoint(new Point(10, rect.Bottom)) == index + 1,
+            "scrolled hit-test and painted row boundaries agree");
+        ClickDelete(list, index);
+        Check(items.Count == rows.Length - 1 && !items.Contains(rows[index]) &&
+            ReferenceEquals(items[index], rows[index + 1]), "scrolled delete removed exactly the clicked item");
+        Check(list.TopIndex == top && list.TopIndex > 0, "deleting in the middle preserves the viewport");
+
+        void Key(Keys key) => typeof(Control).GetMethod("OnKeyDown", Private)!.Invoke(list, [new KeyEventArgs(key)]);
+        list.SelectedIndex = index;
+        Key(Keys.Down);
+        Check(list.SelectedIndex == index + 1, "down arrow selects the next visible item");
+        var selected = items[list.SelectedIndex];
+        Key(Keys.Delete);
+        Check(items.Count == rows.Length - 2 && !items.Contains(selected) && list.TopIndex > 0,
+            "keyboard delete removes the selected item without jumping to the top");
+        clear();
+        Check(items.Count == 0 && list.TopIndex == 0 && list.SelectedIndex == -1,
+            "clear resets scroll and selection");
+        items.Add(rows[0]);
+        Check(list.GetItemRectangle(0).Top == 0 && list.IndexFromPoint(new Point(10, 1)) == 0 &&
+            list.IndexFromPoint(new Point(10, list.ItemHeight + 1)) == -1,
+            "first item after clear starts at origin and blank space hits nothing");
+        items.Clear();
+    }
+
+    static void CheckHistory(MainWindow form)
+    {
+        var type = form.GetType();
+        var root = type.GetField("root", Private)!;
+        var original = root.GetValue(form);
+        var temp = Directory.CreateTempSubdirectory("HarmonyWin-UiSmoke-");
+        try
+        {
+            root.SetValue(form, temp.FullName);
+            var state = temp.CreateSubdirectory("state");
+            var journal = (string)type.GetProperty("Journal", Private)!.GetValue(form)!;
+            Check(journal == Path.Combine(state.FullName, "history.json"), "history confined to fresh temporary directory");
+            var list=(Rows)type.GetField("history", Private)!.GetValue(form)!;
+            var clear=(Button)type.GetField("clearHistory", Private)!.GetValue(form)!;
+            var history = list.Items;
+            Check(history.Count == 0, "test history starts empty");
+            var sent = Path.Combine(temp.CreateSubdirectory("outbox").FullName, "发件.txt");
+            var received = Path.Combine(temp.CreateSubdirectory("Received").FullName, "收件.txt");
+            byte[] a = [1, 0, 2], b = [4, 3, 0, 7];
+            File.WriteAllBytes(sent, a);
+            File.WriteAllBytes(received, b);
+            bool Intact() => File.ReadAllBytes(sent).SequenceEqual(a) && File.ReadAllBytes(received).SequenceEqual(b);
+            Check(Intact(), "sent and received fixtures match original bytes before edits");
+
+            Entry Completed(string file, bool incoming, long size) =>
+                new(new TransferEvent(incoming, "test", Path.GetFileName(file), "完成", size, size, true, true, file, [file]), DateTime.Now);
+            var outgoing = Completed(sent, false, a.Length);
+            var incoming = Completed(received, true, b.Length);
+            var active = new Entry(new TransferEvent(false, "test", "active", "传输中", 1, 10), DateTime.Now);
+            void Remove(Entry? target) => type.GetMethod("RemoveHistory", Private)!.Invoke(form, [target]);
+            void Reload()
+            {
+                history.Clear(); // simulate a fresh list before restoring the on-disk journal
+                type.GetMethod("RestoreHistory", Private)!.Invoke(form, null);
+            }
+            history.AddRange([outgoing, incoming, active]);
+            var rows = history.Cast<Entry>().ToArray();
+            Check(type.GetMethod("SaveHistory", Private)!.Invoke(form, [rows]) is true && File.Exists(journal),
+                "history persisted in the isolated state directory");
+            Remove(active);
+            Check(history.Count == 3 && history.Contains(active), "cannot remove an active transfer");
+            ClickDelete(list, 0);
+            Check(history.Count == 2 && history.Contains(incoming) && history.Contains(active), "remove only the selected completed row");
+            Check(Intact(), "single deletion left both files unchanged");
+            Reload();
+            Check(clear.Enabled, "header clear action enabled for restored rows");
+            Check(history.Count == 1 &&
+                history[0] is Entry { Transfer: { Incoming: true, Done: true } restored } &&
+                restored.Path == received, "restore keeps only the remaining completed transfer");
+            history.Add(active);
+            history.Add(new Entry(new TransferEvent(false, "test", "failed", "失败", 0, 10, Done:true), DateTime.Now));
+            Entry[] snapshot = [(Entry)history[0], (Entry)history[2]];
+            var later=Completed(sent,false,a.Length);
+            history.Add(later);
+            type.GetMethod("RemoveEntries", Private)!.Invoke(form,[snapshot]);
+            Check(history.Count==2 && history.Contains(later) && history.Contains(active), "confirmation leaves newer transfers alone");
+            Remove(null);
+            Check(!clear.Enabled,"header clear disabled while only active transfers remain");
+            Check(history.Count == 1 && history.Contains(active), "clear removes finished and failed rows, retains active row");
+            Reload();
+            Check(history.Count == 0, "cleared history stays empty after restore");
+            CheckScrolling(list, sent, () => Remove(null));
+            Reload();
+            Check(history.Count == 0, "clearing scrolled rows persists across restore");
+            Check(Intact(), "clear and restore left both files unchanged");
+        }
+        finally
+        {
+            root.SetValue(form, original);
+            temp.Delete(recursive:true); // only the newly created random test directory
+        }
+    }
+}

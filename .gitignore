@@ -1,0 +1,29 @@
+# Local identity, user transfers and diagnostics
+/state/
+/Received/
+*.pem
+*.key
+*.pfx
+*.log
+*.part
+.env
+.env.*
+
+# SDK, local dependencies and generated output
+/.sdk*/
+/.bc*/
+/.build/
+/app/
+/candidate/
+/release/
+*.zip
+bin/
+obj/
+.vs/
+*.user
+__pycache__/
+
+# Generated fixtures and device-specific test reports
+/validation/files/
+/validation/manifest.json
+/validation/verified-*.json

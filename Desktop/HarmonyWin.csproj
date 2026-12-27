@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>HarmonyWin.ico</ApplicationIcon>
+    <AppHostDotNetSearch>AppRelative;Global</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>..\.sdk</AppHostRelativeDotNet>
+    <Version>0.1.5</Version>
+    <Product>鸿传 HarmonyWin</Product>
+    <Description>鸿传 • 局域网文件互传</Description>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../upstream/src/LumiShare.Core/DeviceIdentity.cs;../upstream/src/LumiShare.Core/Network/*.cs;../upstream/src/LumiShare.Core/Transfer/*.cs;../upstream/src/LumiShare.Core/Protocol/*.cs"/>
+    <Reference Include="BouncyCastle.Cryptography"><HintPath>../.bc/lib/net6.0/BouncyCastle.Cryptography.dll</HintPath></Reference>
+    <None Include="../upstream/LICENSE" CopyToOutputDirectory="PreserveNewest" Link="LumiShare-LICENSE.txt"/>
+    <None Include="../.bc/LICENSE.md" Condition="Exists('../.bc/LICENSE.md')" CopyToOutputDirectory="PreserveNewest" Link="BouncyCastle-LICENSE.md"/>
+  </ItemGroup>
+</Project>

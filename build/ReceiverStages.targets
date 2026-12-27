@@ -1,0 +1,209 @@
+<Project>
+  <!-- Process the pinned receiver only in the GUI build. Keep all upstream files untouched. -->
+  <UsingTask TaskName="GenerateHarmonyWinReceiver" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Original ParameterType="System.String" Required="true" />
+      <Generated ParameterType="System.String" Required="true" />
+      <InteropOnly ParameterType="System.String" Required="false" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var source = File.ReadAllText(Original);
+        var newline = source.Contains("\r\n") ? "\r\n" : "\n";
+        const string stage = "global::HarmonyWin.Desktop.ReceiverStage";
+        void Change(string original, string updated)
+        {
+            string Normalize(string s) => s.Replace("\r\n", "\n").Replace("\n", newline);
+            var anchor = Normalize(original);
+            int at = source.IndexOf(anchor, StringComparison.Ordinal);
+            if (at < 0 || at != source.LastIndexOf(anchor, StringComparison.Ordinal))
+                throw new InvalidDataException("Update the receiver adapter. Missing or duplicate anchor: " + anchor);
+            source = source.Remove(at, anchor.Length).Insert(at, Normalize(updated));
+        }
+        Change(@"using System.Text.Json;",
+               @"using System.Text.Json;
+using HarmonyWin.Desktop;
+using Mark = HarmonyWin.Desktop.ReceiveTrace.Point;");
+        Change(@"    public ushort Port { get; private set; }",
+               @"    internal string? TracePath { get; set; }
+    public ushort Port { get; private set; }");
+        Change(@"if (text.Contains(""\""CODE\"":4""))",
+               @"if (AppleReceive.IsOpening(text))");
+        Change(@"var apple = openingText.Contains(""\""PKG_NAME\"":\""com.huawei.nearby\"""");",
+               @"var apple = AppleReceive.IsApple(openingText);");
+        Change(@"            var ctlSeq = 10L;",
+               @"            var ctlSeq = 10L;
+            var trace = new ReceiveTrace(TracePath);
+            trace.Mark(Mark.Approved, apple ? 1 : 0);
+            var metaExchange = new AppleMetadataExchange();
+            byte[]? previewReply = null;
+            bool channelRequested = false, peerMetaAcked = false;
+            long metaDeadline = Environment.TickCount64 + 200;");
+        Change(@"                byteChannel = ch;",
+               @"                byteChannel = ch;
+                trace.Mark(Mark.PreviewConnected);");
+        Change(@"async () => { previewAcked = true; await SendEncryptedAsync(ShareProtocol.PreviewOk()).ConfigureAwait(false); },",
+               @"async () => { previewAcked = true; await SendEncryptedAsync(ShareProtocol.PreviewOk()).ConfigureAwait(false); trace.Mark(Mark.PreviewConfirmed); },");
+        Change(@"                        var frame = await control.TryReadFrameAsync(TimeSpan.FromMilliseconds(200), ct).ConfigureAwait(false);
+                        if (frame == null)
+                        {
+                            if (control.CloseReason == ""eof"") break;
+                            continue;
+                        }",
+               @"                        var frame = await control.TryReadFrameAsync(TimeSpan.FromMilliseconds(200), ct).ConfigureAwait(false);
+                        if (frame == null && control.CloseReason == ""eof"") { trace.Mark(Mark.ControlClosed); break; }
+                        // A busy control channel must not starve the one-shot metadata exchange.
+                        if ((apple || metaExchange.NeedsFallback) && !channelRequested && !peerMetaAcked && !metaExchange.Started &&
+                            Environment.TickCount64 >= metaDeadline && !ct.IsCancellationRequested)
+                        {
+                            if (!apple)
+                            {
+                                apple = true;
+                                trace.Mark(Mark.Fallback);
+                            }
+                            trace.Mark(Mark.Initiate);
+                            var plan = metaExchange.Start(BitConverter.ToUInt64(Crypto.RandomBytes(8)));
+                            await AppleMetadataExchange.WriteAsync(plan, _displayName, _identity.NodeId, SendChannelAsync).ConfigureAwait(false);
+                        }
+                        if (frame == null) continue;");
+        Change(@"                        var module = Wire.ParseFrame(frame).Module;",
+               @"                        var module = Wire.ParseFrame(frame).Module;
+                        trace.Mark(Mark.Control, module, frame.Length);
+                        if (module == Wire.ChannelModule) trace.FrameShape(frame);");
+        Change(@"                                if (tag == 1)",
+               @"                                trace.Mark(Mark.Tag, tag <= 255 ? (long)tag : -1);
+                                if (tag != 1) metaExchange.ObserveTag(tag);
+                                if (tag == 1)");
+        Change(@"                        if (header.Type == Wire.PeerMetaFrame)
+                        {",
+               @"                        metaExchange.ObserveChannel();
+                        trace.Mark(Mark.Channel, header.Type, header.Sub, header.Flags);
+                        if (header.Type == Wire.PeerMetaFrame)
+                        {
+                            if (apple)
+                            {
+                                var plan = metaExchange.Reply(header.Seq);
+                                await AppleMetadataExchange.WriteAsync(plan, _displayName, _identity.NodeId, SendChannelAsync).ConfigureAwait(false);
+                                trace.Mark(Mark.Reply, plan.SendInfo ? 1 : 0);
+                                continue;
+                            }");
+        Change(@"                        if (header.Type == Wire.PeerMetaAckFrame) continue;",
+               @"                        if (header.Type == Wire.PeerMetaAckFrame) { peerMetaAcked = true; trace.Mark(Mark.Ack); continue; }");
+        Change(@"                            var reqJson = JsonDocument.Parse",
+               @"                            channelRequested = true;
+                            if (apple && previewReply != null)
+                            {
+                                trace.Mark(Mark.PreviewRepeat);
+                                await SendChannelAsync(new ChannelHeader(header.Type, 16, header.Seq, 1, 0), previewReply).ConfigureAwait(false);
+                                continue;
+                            }
+                            using var reqJson = JsonDocument.Parse");
+        Change(@"                            var reply = Wire.BuildP2PReply(localIp, port);",
+               @"                            trace.Mark(Mark.PreviewListen);
+                            var reply = Wire.BuildP2PReply(localIp, port);
+                            if (apple) previewReply = reply;");
+        Change(@"                            var json = JsonDocument.Parse(Encoding.UTF8.GetString(plain)",
+               @"                            channelRequested = true;
+                            using var json = JsonDocument.Parse(Encoding.UTF8.GetString(plain)");
+        Change(@"                            var replyJson = ",
+               @"                            trace.Mark(Mark.FileListen);
+                            var replyJson = ");
+        Change(@"                                    fileChannel = ch;",
+               @"                                    fileChannel = ch;
+                                    trace.Mark(Mark.FileConnected);");
+        Change(@"catch (Exception ex) { _log?.Invoke($""[接收] 文件通道：",
+               @"catch (Exception ex) { trace.Error(Mark.FileError, ex); _log?.Invoke($""[接收] 文件通道：");
+        Change(@"catch (Exception ex) { _log?.Invoke($""[接收] 预览通道：",
+               @"catch (Exception ex) { trace.Error(Mark.PreviewError, ex); _log?.Invoke($""[接收] 预览通道：");
+        Change(@"                        _log?.Invoke($""[接收] 控制通道：",
+               @"                        trace.Error(Mark.ControlError, ex);
+                        _log?.Invoke($""[接收] 控制通道：");
+        Change(@"                    state.Fail($""传输中断：",
+               @"                    trace.Mark(Mark.Timeout);
+                    state.Fail($""传输中断：");
+        Change(@"            Completed?.Invoke(new ReceiveOutcome",
+               @"            trace.Mark(Mark.Complete, state.Completed ? 1 : 0);
+            Completed?.Invoke(new ReceiveOutcome");
+        Change(@"new ReceiveState(_identity, _options, sessionKey, peerFingerprint, control.PeerIp, count, destination);",
+               @"new ReceiveState(_identity, _options, sessionKey, peerFingerprint, control.PeerIp, count, destination) { Trace = trace };");
+        Change(@"    public string PeerFingerprint { get; }",
+               @"    internal ReceiveTrace? Trace { get; init; }
+    public string PeerFingerprint { get; }");
+        Change(@"                _log?.Invoke($""[接收] 预览通道异常",
+               @"                state.Trace?.Error(Mark.PreviewError, ex);
+                if (ch.CloseReason == ""eof"") break;
+                _log?.Invoke($""[接收] 预览通道异常");
+        Change(@"                    _log?.Invoke($""[接收] DFile 设置完成",
+               @"                    state.Trace?.Mark(Mark.FileReady);
+                    _log?.Invoke($""[接收] DFile 设置完成");
+        Change(@"                        _log?.Invoke($""[接收] 清单确认",
+               @"                        state.Trace?.Mark(Mark.Manifest);
+                        _log?.Invoke($""[接收] 清单确认");
+        Change(@"                                else if (tag == 10)",
+               @"                                else if (tag == 10 && (metaExchange.ShouldReplyToAddress() || (!apple && !metaExchange.NeedsFallback)))");
+        Change(@"                                    if (cmd is ""senderCancel"" or ""user_reject"")",
+               @"                                    trace.Mark(Mark.Command, AppleReceive.CommandType(cmd));
+                                    if (cmd is not (""senderCancel"" or ""user_reject"" or ""receiverCancel""))
+                                        metaExchange.ObserveTag(1);
+                                    if (cmd is ""senderCancel"" or ""user_reject"" or ""receiverCancel"")");
+        Change(@"                    var (header, plain) = Wire.ParseInnerChannelFrame(inner, sessionKey);",
+               @"                    state.Trace?.Mark(Mark.PreviewFrame, inner.Length);
+                    var (header, plain) = Wire.ParseInnerChannelFrame(inner, sessionKey);");
+        Change(@"                    _log?.Invoke(""[接收] 预览握手已应答"");",
+               @"                    state.Trace?.Mark(Mark.PreviewReady);
+                    _log?.Invoke(""[接收] 预览握手已应答"");");
+
+        if (!string.IsNullOrEmpty(InteropOnly))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(InteropOnly));
+            File.WriteAllText(InteropOnly, source);
+        }
+
+        void After(string anchor, string addition)
+        {
+            int at = source.IndexOf(anchor, StringComparison.Ordinal);
+            if (at < 0 || at != source.LastIndexOf(anchor, StringComparison.Ordinal))
+                throw new InvalidDataException("Review the updated ShareReceiver before building. Missing or duplicate anchor: " + anchor);
+            source = source.Insert(at + anchor.Length, newline + addition);
+        }
+
+        After("    public event Action<ReceiveOutcome>? Completed;", string.Join(newline,
+            "    internal event Action<string, " + stage + ">? StageReached;",
+            "    private void EmitStage(string ip, " + stage + " stage)",
+            "    {",
+            "        try { StageReached?.Invoke(ip, stage); }",
+            "        catch (Exception) { /* Diagnostics must not interrupt a transfer. */ }",
+            "    }"));
+        After("                var peerIp = ((IPEndPoint)socket.RemoteEndPoint!).Address.ToString();",
+            "                EmitStage(peerIp, " + stage + ".TcpAccepted);");
+        After("                var frame = await control.ReadFrameAsync(_options.OpeningTimeout, ct).ConfigureAwait(false);",
+            "                if (i == 0) EmitStage(control.PeerIp, " + stage + ".FirstFrame);");
+        After("            if (opening == null) throw new ProtocolException(\"未收到华为分享开场请求\");",
+            "            EmitStage(control.PeerIp, " + stage + ".ShareOpening);");
+        After("            var (count, folders, total, sendType) = ShareProtocol.ParseOffer(offerTlv);",
+            "            EmitStage(control.PeerIp, " + stage + ".FileOffer);");
+        After("            control.Dispose();",
+            "            EmitStage(control.PeerIp, control.BytesReceived == 0 ? " + stage + ".ClosedEmpty : " + stage + ".ClosedWithData);");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Generated));
+        if (!File.Exists(Generated) || File.ReadAllText(Generated) != source)
+            File.WriteAllText(Generated, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="PrepareHarmonyWinReceiver" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_ReceiverSource>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../upstream/src/LumiShare.Core/Transfer/ShareReceiver.cs'))</_ReceiverSource>
+      <_ReceiverCopy>$(IntermediateOutputPath)ReceiverStages/ShareReceiver.cs</_ReceiverCopy>
+    </PropertyGroup>
+    <GenerateHarmonyWinReceiver Original="$(_ReceiverSource)" Generated="$(_ReceiverCopy)" InteropOnly="$(ReceiverInteropForCheck)" />
+    <ItemGroup>
+      <Compile Remove="@(Compile->WithMetadataValue('FullPath', '$(_ReceiverSource)'))" />
+      <Compile Include="$(_ReceiverCopy)" />
+      <FileWrites Include="$(_ReceiverCopy)" />
+    </ItemGroup>
+  </Target>
+</Project>

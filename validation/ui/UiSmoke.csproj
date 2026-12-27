@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../Desktop/HarmonyWin.csproj"/>
+    <Compile Include="../Loopback.cs" />
   </ItemGroup>
 </Project>

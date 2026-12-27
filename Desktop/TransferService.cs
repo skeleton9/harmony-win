@@ -27,7 +27,7 @@ public sealed class TransferService : IAsyncDisposable
     readonly Queue<Batch> queue = new();
     readonly CancellationTokenSource lifetime = new();
     DeviceIdentity? identity;
-    DiscoveryService? discovery;
+    LanDiscovery? discovery;
     ShareReceiver? receiver;
     CancellationTokenSource? sending;
     Task? worker;
@@ -138,11 +138,13 @@ public sealed class TransferService : IAsyncDisposable
                 ConsentTimeout = TimeSpan.FromSeconds(30),
                 IdleTimeout = TimeSpan.FromSeconds(45)
             }, RequestAsync, progress: Progress);
+            if (!loopback && Environment.GetEnvironmentVariable("HARMONYWIN_RECEIVE_TRACE") == "1")
+                receiver.TracePath = Path.Combine(Path.GetDirectoryName(identityPath)!, "receive-stages.log");
             receiver.Completed += Completed;
             receiver.Start(loopback ? (ushort)0 : (ushort)5684);
             if (!loopback)
             {
-                discovery = new DiscoveryService(identity, receiver.Port, DeviceName);
+                discovery = new LanDiscovery(identity, receiver.Port, DeviceName);
                 discovery.Start();
             }
             return new Peer { Id = identity.Identity, Name = DeviceName, Ip = "127.0.0.1",
@@ -165,12 +167,11 @@ public sealed class TransferService : IAsyncDisposable
 
     public void Scan() => discovery?.ScanNow();
 
-    // Discovery mutates Peer instances in-place. Don't retarget a confirmed send
-    // to a different address supplied by a later beacon.
+    // Keep each selection tied to the endpoint that the user saw.
     static Peer Copy(Peer p) => new()
     {
         Id = p.Id, Ip = p.Ip, Port = p.Port, Name = p.Name, Kind = p.Kind,
-        Brand = p.Brand, Model = p.Model, Accepts = p.Accepts, LastSeen = p.LastSeen,
+        Brand = p.Brand, Model = p.Model, Transport = p.Transport, Accepts = p.Accepts, LastSeen = p.LastSeen,
         FirstSeen = p.FirstSeen, LastEndpointChange = p.LastEndpointChange
     };
 
@@ -206,8 +207,10 @@ public sealed class TransferService : IAsyncDisposable
 
     void CheckPeer(Peer target)
     {
+        if (target.Port == 0 || !target.Accepts)
+            throw new InvalidOperationException("设备未提供可用的接收端口。");
         if (testing && target.Ip == "127.0.0.1") return;
-        if (!Peers.Any(p => p.Id == target.Id && p.Name == target.Name && p.Endpoint == target.Endpoint))
+        if (!Peers.Any(p => p.Accepts && p.Id == target.Id && p.Name == target.Name && p.Endpoint == target.Endpoint))
             throw new InvalidOperationException("设备已离线或地址已改变，请刷新并重新选择");
     }
 

@@ -52,7 +52,6 @@ internal sealed partial class MainWindow : Form
     readonly string root=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,".."));
     bool quitting,ready;
     string fingerprint="";
-    long nextScan;
 
     internal static Label LabelOf(string title,float pt=10,bool bold=false,Color? color=null) =>
         new(){Text=title,Font=Face(pt,bold),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,
@@ -212,11 +211,6 @@ internal sealed partial class MainWindow : Form
     void UpdatePeers()
     {
         if(!ready)return;
-         // Upstream beacons reset their query deadline even when no query was sent.
-        // Issue a fresh query before the 90-second peer expiration, even in the tray.
-        if(Environment.TickCount64>=nextScan){
-            service.Scan();nextScan=Environment.TickCount64+15000;
-        }
         var current=service.Peers;
         var key=string.Join("|",current.Select(p=>$"{p.Id}/{p.Name}/{p.Endpoint}/{p.Accepts}"));
         if(key==fingerprint)return;
@@ -230,7 +224,7 @@ internal sealed partial class MainWindow : Form
     }
     void UpdateSend()
     {
-        send.Enabled=ready&&peers.SelectedItem is Peer {Accepts:true}&&files.Items.Count>0;
+        send.Enabled=ready&&peers.SelectedItem is Peer {Accepts:true,Port:>0}&&files.Items.Count>0;
         send.Text=files.Items.Count==0?"发送文件":peers.SelectedItem==null?"请选择目标设备":peers.SelectedItem is Peer {Accepts:false}?"请在设备上开启接收":$"发送 {files.Items.Count} 个文件";
     }
     void SendFiles()

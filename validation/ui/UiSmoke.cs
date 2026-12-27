@@ -3,7 +3,6 @@ using HarmonyWin.Desktop;
 using LumiShare.Core.Network;
 
 // Deliberately never invoke DesktopProgram.Main, Show, OnShown or Application.Run.
-// Discovery remains stopped. The only tray icon here belongs to the test process.
 internal static class UiSmoke
 {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -16,6 +15,8 @@ internal static class UiSmoke
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is ["--loopback", var root]) { Loopback.Run(root).GetAwaiter().GetResult(); return 0; }
+        AppleReceiveTests.Run();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         string[] paths = Directory.GetFiles(args.Single(), "HarmonyWin-*").Order().ToArray();
@@ -59,11 +60,17 @@ internal static class UiSmoke
         Drop(form);
         Check(Listed().SequenceEqual(paths), "duplicate drops did not duplicate files");
         Check(peers.SelectedIndex == -1 && !send.Enabled, "no device selected, send disabled");
-        peers.Items.Add(new Peer{Id="local-test",Name="fixture",Ip="127.0.0.1",Kind=PeerKind.Phone,Accepts=true});
+        peers.Items.Add(new Peer{Id="local-test",Name="fixture",Ip="127.0.0.1",Kind=PeerKind.Phone,Accepts=true,Port=12345});
         peers.SelectedIndex=0;
         Check(send.Enabled, "send enabled after explicit device selection");
         peers.SelectedIndex=-1;
         Check(!send.Enabled, "send disabled after deselection");
+        peers.Items.Add(new Peer{Id="inactive",Name="fixture",Ip="127.0.0.1",Kind=PeerKind.Phone,Accepts=false,Port=12346});
+        peers.SelectedIndex=1;
+        Check(!send.Enabled && Listed().SequenceEqual(paths), "unavailable receiver retains all pending files");
+        peers.SelectedIndex=0;
+        Check(send.Enabled && send.Text.Contains("发送"), "regular phone still supports sending");
+        peers.SelectedIndex=-1;
 
         CheckHistory(form);
 
@@ -295,4 +302,5 @@ internal static class UiSmoke
             temp.Delete(recursive:true); // only the newly created random test directory
         }
     }
+
 }

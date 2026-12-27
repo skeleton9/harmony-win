@@ -1,8 +1,13 @@
 param([string]$Mode='--test')
-$ErrorActionPreference='Stop'
-Set-Location (Split-Path $PSScriptRoot)
-$bc=(Resolve-Path .bc/lib/net6.0/BouncyCastle.Cryptography.dll).Path
-Add-Type -Path $bc
-$files=(Get-ChildItem validation/Global.cs,validation/Loopback.cs,Desktop/InboxLocation.cs,Desktop/TransferService.cs,upstream/src/LumiShare.Core/DeviceIdentity.cs,upstream/src/LumiShare.Core/Network/*.cs,upstream/src/LumiShare.Core/Transfer/*.cs,upstream/src/LumiShare.Core/Protocol/*.cs).FullName
-Add-Type -Path $files -ReferencedAssemblies (@((Get-ChildItem "$PSHOME/ref/*.dll").FullName)+$bc) -CompilerOptions '/nullable:enable','/nowarn:1701,1702,0618' -IgnoreWarnings -WarningAction SilentlyContinue
-[void][HarmonyWin.Desktop.Loopback]::Run($PWD.Path).GetAwaiter().GetResult()
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$env:DOTNET_ROOT = "$root\.sdk"
+$env:DOTNET_CLI_HOME = "$root\.build"
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_NOLOGO = '1'
+$dotnet = "$env:DOTNET_ROOT\dotnet.exe"
+# Exercise the same receiver, stage callbacks and transfer code as the desktop.
+& $dotnet build "$PSScriptRoot\ui\UiSmoke.csproj" -c Release -p:RestoreConfigFile="$root\Desktop\NuGet.Config" -p:UseSharedCompilation=false --nologo
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $dotnet "$PSScriptRoot\ui\bin\Release\net10.0-windows\UiSmoke.dll" --loopback $root
+exit $LASTEXITCODE

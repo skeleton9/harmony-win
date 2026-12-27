@@ -70,7 +70,7 @@ public static class HarmonyWin
             return;
         }
         var id=DeviceIdentity.LoadOrCreate(Path.Combine(root,"pc.pem"));
-        var inbox=Path.GetFullPath("Received");
+        var inbox=InboxLocation.DefaultPath();
         Directory.CreateDirectory(inbox);
         await using var receiver=new ShareReceiver(id,Name,new(){ReceiveDirectory=inbox,AutoAcceptTrusted=false},Ask,log:Log);
         receiver.Completed+=r=>{

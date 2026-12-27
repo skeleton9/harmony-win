@@ -20,6 +20,8 @@ public sealed class TransferService : IAsyncDisposable
 {
     public const string DeviceName = "HarmonyWin-Lenovo";
     readonly string identityPath;
+    readonly string inboxPath;
+    volatile string inbox;
     readonly Func<IncomingOffer, CancellationToken, Task<bool>> confirm;
     readonly object gate = new();
     readonly Queue<Batch> queue = new();
@@ -33,15 +35,89 @@ public sealed class TransferService : IAsyncDisposable
     bool testing;
     sealed record Batch(Peer Peer, string[] Files);
 
-    public string Inbox { get; }
+    public string DefaultInbox { get; }
+    public string Inbox => inbox;
     public event Action<TransferEvent>? Changed;
 
-    public TransferService(string projectRoot, Func<IncomingOffer, CancellationToken, Task<bool>> confirm)
+    public TransferService(string projectRoot, Func<IncomingOffer, CancellationToken, Task<bool>> confirm,
+        string? downloadsDirectory = null)
     {
         var root = Path.GetFullPath(projectRoot);
         identityPath = Path.Combine(root, "state", "pc.pem");
-        Inbox = Path.Combine(root, "Received");
+        inboxPath = Path.Combine(root, "state", "inbox.txt");
+        DefaultInbox = downloadsDirectory == null
+            ? InboxLocation.DefaultPath() : InboxLocation.UnderDownloads(downloadsDirectory);
+        inbox = ReadInbox();
         this.confirm = confirm;
+    }
+
+    string ReadInbox()
+    {
+        try
+        {
+            var saved = File.ReadAllText(inboxPath).Trim();
+            // Keep a disconnected drive selected. Never redirect a transfer silently.
+            return saved.Length == 0 ? DefaultInbox : LocalPath(saved);
+        }
+        catch (FileNotFoundException) { return DefaultInbox; }
+        catch (DirectoryNotFoundException) { return DefaultInbox; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return ""; // Ask for a fresh selection before receiving.
+        }
+    }
+
+    static string LocalPath(string path)
+    {
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
+            path[2] is not ('\\' or '/') || path.IndexOf(':', 2) >= 0)
+            throw new ArgumentException("请选择本地磁盘上的文件夹。");
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    static DriveInfo CheckDirectory(string path)
+    {
+        if (path.Length == 0 || !Directory.Exists(path))
+            throw new IOException("接收文件夹不可用，请连接磁盘或重新选择文件夹。");
+        var drive = new DriveInfo(Path.GetPathRoot(path)!);
+        if (drive.DriveType == DriveType.Network)
+            throw new IOException("请选择本地磁盘上的文件夹。");
+        return drive;
+    }
+
+    static void CheckWritable(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(Path.Combine(path, Path.GetRandomFileName()), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("无法写入接收文件夹，请检查权限或更换文件夹。", ex);
+        }
+    }
+
+    public void SetInbox(string directory)
+    {
+        var path = LocalPath(directory.Trim());
+        CheckDirectory(path);
+        CheckWritable(path);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(stopped, this);
+            Directory.CreateDirectory(Path.GetDirectoryName(inboxPath)!);
+            var temp = inboxPath + ".tmp";
+            File.WriteAllText(temp, path.Equals(DefaultInbox, StringComparison.OrdinalIgnoreCase) ? "" : path);
+            File.Move(temp, inboxPath, true);
+            inbox = path;
+        }
+    }
+
+    public void ResetInbox()
+    {
+        Directory.CreateDirectory(DefaultInbox);
+        SetInbox(DefaultInbox);
     }
 
     public void Start() => StartCore(false);
@@ -54,11 +130,11 @@ public sealed class TransferService : IAsyncDisposable
             ObjectDisposedException.ThrowIf(stopped, this);
             if (receiver != null) throw new InvalidOperationException("收发服务已启动");
             testing = loopback;
-            Directory.CreateDirectory(Inbox);
             identity = DeviceIdentity.LoadOrCreate(identityPath);
             receiver = new ShareReceiver(identity, DeviceName, new ShareReceiverOptions
             {
-                ReceiveDirectory = Inbox, AllowAll = false, AutoAcceptTrusted = false,
+                // The listener creates this folder on startup. Do not create a second inbox for custom users.
+                ReceiveDirectory = ListenerDirectory(), AllowAll = false, AutoAcceptTrusted = false,
                 ConsentTimeout = TimeSpan.FromSeconds(30),
                 IdleTimeout = TimeSpan.FromSeconds(45)
             }, RequestAsync, progress: Progress);
@@ -72,6 +148,19 @@ public sealed class TransferService : IAsyncDisposable
             return new Peer { Id = identity.Identity, Name = DeviceName, Ip = "127.0.0.1",
                 Port = receiver.Port, Kind = PeerKind.Phone, Accepts = true };
         }
+    }
+
+    string ListenerDirectory()
+    {
+        // Keep the listener available even if a redirected drive is offline.
+        // Every accepted request supplies its own verified destination in RequestAsync.
+        var selected = Inbox;
+        if (selected == DefaultInbox)
+        {
+            try { Directory.CreateDirectory(selected); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Path.GetTempPath(); }
+        }
+        return Directory.Exists(selected) ? selected : Path.GetTempPath();
     }
 
     public void Scan() => discovery?.ScanNow();
@@ -227,6 +316,7 @@ public sealed class TransferService : IAsyncDisposable
         var name = Peers.FirstOrDefault(p => p.Ip == offer.PeerIp)?.Name ?? offer.PeerIp;
         offer = offer with { KnownName = name };
         var label = $"{offer.FileCount} 个文件";
+        var destination = Inbox;
         lock (gate)
         {
             if (stopped || incoming != null) return new(false);
@@ -239,15 +329,16 @@ public sealed class TransferService : IAsyncDisposable
         {
             if (offer.FileCount is <= 0 or > Wire.MaxManifestEntries || offer.TotalBytes < 0 || offer.Folders != 0)
                 throw new IOException("请从手机直接分享文件，不支持文件夹");
-            if (new DriveInfo(Path.GetPathRoot(Inbox)!).AvailableFreeSpace < offer.TotalBytes)
+            if (CheckDirectory(destination).AvailableFreeSpace < offer.TotalBytes)
                 throw new IOException("接收磁盘空间不足");
             if (!await confirm(offer, ct).WaitAsync(ct).ConfigureAwait(false))
                 return new(false);
+            CheckWritable(destination);
             ct.ThrowIfCancellationRequested();
             accepted = true;
             Publish(new(true, name, label, "准备接收", 0, offer.TotalBytes));
             _ = WatchOpeningAsync(offer);
-            return new(true, Inbox);
+            return new(true, destination);
         }
         catch (OperationCanceledException) { return new(false); }
         catch (Exception ex)
@@ -304,7 +395,7 @@ public sealed class TransferService : IAsyncDisposable
                     saved.All(File.Exists);
         var label = saved.Length == 1 ? Path.GetFileName(saved[0]) : $"{session.FileCount} 个文件";
         Publish(new(true, session.KnownName!, label, valid ? "接收完成" : result.Error ?? "接收未完成",
-            result.Bytes, session.TotalBytes, true, valid, saved.Length == 1 ? saved[0] : Inbox, saved));
+            result.Bytes, session.TotalBytes, true, valid, saved.Length == 1 ? saved[0] : result.Destination, saved));
     }
 
     void Publish(TransferEvent e)

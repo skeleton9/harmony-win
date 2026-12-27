@@ -1,9 +1,13 @@
 [CmdletBinding()]
 param(
-    [string] $ReceivedPath = (Join-Path $PSScriptRoot '..\Received'),
+    [string] $ReceivedPath,
     [datetime] $Since = [datetime]::MinValue
 )
 $ErrorActionPreference = 'Stop'
+if (-not $PSBoundParameters.ContainsKey('ReceivedPath')) {
+    if (-not ('InboxLocation' -as [type])) { Add-Type -Path "$PSScriptRoot\..\Desktop\InboxLocation.cs" }
+    $ReceivedPath = [InboxLocation]::DefaultPath()
+}
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
 $inbox = Get-Item -LiteralPath $ReceivedPath
 if (-not $inbox.PSIsContainer) { throw 'ReceivedPath must be a folder.' }

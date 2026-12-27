@@ -34,6 +34,11 @@ internal static class UiSmoke
             new[]{"receiver","discovery"}.All(n=>typeof(TransferService).GetField(n,Private)!.GetValue(service)==null);
         Check(NeverStarted(), "no window, timer or network startup");
         Check(tray.Visible && tray.Icon != null && tray.ContextMenuStrip?.Items.Count >= 3, "tray icon and context menu initialized");
+        Check(new[] { Get<Popup>("menu"), tray.ContextMenuStrip! }.All(m =>
+            m.Items.OfType<ToolStripMenuItem>().Count(i => i.Text == "更改接收文件夹") == 1),
+            "settings and tray each offer the inbox command");
+        Check(Get<ToolTip>("tips").GetToolTip(Get<Control>("folder"))?.Contains(service.Inbox) == true,
+            "folder tooltip includes the current inbox");
         Check(!send.Enabled && files.Items.Count == 0, "empty list cannot send");
 
         // Pretend the service is ready, to test selection independently of startup.
@@ -71,6 +76,66 @@ internal static class UiSmoke
         form.Dispose();
         Check(!tray.Visible, "test tray icon removed on dispose");
         return 0;
+    }
+
+    static void CheckInbox(DirectoryInfo temp)
+    {
+        static IEnumerable<Control> Children(Control parent) =>
+            parent.Controls.Cast<Control>().SelectMany(c => Children(c).Prepend(c));
+        static TextBox PathBox(InboxWindow dialog) => Children(dialog).OfType<TextBox>().Single();
+        static void Click(InboxWindow dialog, string title)
+        {
+            var button = dialog.Controls.OfType<Button>().Single(b => b.Text == title);
+            typeof(Control).GetMethod("OnClick", Private)!.Invoke(button, [EventArgs.Empty]);
+        }
+        var downloads = temp.CreateSubdirectory("模拟 下载").FullName;
+        var expected = Path.Combine(downloads, "harmony-win-received");
+        var service = new TransferService(temp.FullName, (_, _) => Task.FromResult(false), downloads);
+        try
+        {
+            Check(service.DefaultInbox == expected && service.Inbox == expected,
+                "inbox dialog uses only simulated Downloads");
+            var selected = temp.CreateSubdirectory("测试 收件箱").FullName;
+            using (var edit = new InboxWindow(service))
+            {
+                var box = PathBox(edit);
+                Check(!edit.Visible && box.Text == service.DefaultInbox &&
+                    edit.Controls.OfType<Button>().Any(b => b.Text == "浏览"), "inbox dialog starts with default path and browse button");
+                box.Text = selected;
+                Click(edit, "保存");
+                Check(edit.DialogResult == DialogResult.OK && service.Inbox == selected, "save custom inbox");
+            }
+            using (var edit = new InboxWindow(service))
+            {
+                var box = PathBox(edit);
+                Check(box.Text == selected, "reopening displays saved inbox");
+                box.Text = Path.Combine(temp.FullName, "missing");
+                var labels = Children(edit).OfType<Label>().ToDictionary(l => l, l => l.Text);
+                Click(edit, "保存");
+                Check(edit.DialogResult == DialogResult.None && service.Inbox == selected &&
+                    labels.Any(p => p.Key.Text != p.Value && p.Key.Text.Length > 0),
+                    "invalid inbox shows an inline error and keeps saved path");
+                Click(edit, "恢复默认");
+                Check(box.Text == service.DefaultInbox && service.Inbox == selected, "reset edits the draft only");
+                Click(edit, "取消");
+                Check(edit.DialogResult != DialogResult.OK && service.Inbox == selected, "cancel discards draft");
+            }
+            using var reset = new InboxWindow(service);
+            Click(reset, "恢复默认");
+            Click(reset, "保存");
+            Check(reset.DialogResult == DialogResult.OK && service.Inbox == expected && Directory.Exists(expected),
+                "save commits default inbox under simulated Downloads");
+        }
+        finally { service.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        var redirected = temp.CreateSubdirectory("重定向 下载").FullName;
+        var reopened = new TransferService(temp.FullName, (_, _) => Task.FromResult(false), redirected);
+        try
+        {
+            using var edit = new InboxWindow(reopened);
+            Check(PathBox(edit).Text == Path.Combine(redirected, "harmony-win-received"),
+                "dialog follows redirected Downloads after reset and restart");
+        }
+        finally { reopened.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
     }
 
     static void ClickDelete(Rows list, int index)
@@ -167,6 +232,7 @@ internal static class UiSmoke
         {
             root.SetValue(form, temp.FullName);
             var state = temp.CreateSubdirectory("state");
+            CheckInbox(temp.CreateSubdirectory("inbox-dialog"));
             var journal = (string)type.GetProperty("Journal", Private)!.GetValue(form)!;
             Check(journal == Path.Combine(state.FullName, "history.json"), "history confined to fresh temporary directory");
             var list=(Rows)type.GetField("history", Private)!.GetValue(form)!;

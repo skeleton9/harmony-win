@@ -7,7 +7,7 @@
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Program.cs;upstream/src/LumiShare.Core/DeviceIdentity.cs;upstream/src/LumiShare.Core/Network/*.cs;upstream/src/LumiShare.Core/Transfer/*.cs;upstream/src/LumiShare.Core/Protocol/*.cs"/>
+    <Compile Include="Program.cs;Desktop/InboxLocation.cs;upstream/src/LumiShare.Core/DeviceIdentity.cs;upstream/src/LumiShare.Core/Network/*.cs;upstream/src/LumiShare.Core/Transfer/*.cs;upstream/src/LumiShare.Core/Protocol/*.cs"/>
     <Reference Include="BouncyCastle.Cryptography"><HintPath>.bc/lib/net6.0/BouncyCastle.Cryptography.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

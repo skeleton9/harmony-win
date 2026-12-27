@@ -92,7 +92,8 @@ internal sealed partial class MainWindow : Form
         add.Click+=(_,_)=>Choose();
         clear.Click+=(_,_)=>{files.Items.Clear();SyncFiles();};
         files.RemoveItem+=i=>{files.Items.RemoveAt(i);SyncFiles();};
-        folder.Click+=(_,_)=>OpenDir(service.Inbox);
+        UpdateInboxTip();
+        folder.Click+=(_,_)=>OpenInbox();
         refresh.Click+=async(_,_)=>{
             service.Scan();refresh.Enabled=false;refresh.Text="查找中";
             await Task.Delay(1400);

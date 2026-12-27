@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $destination=Join-Path $PSScriptRoot 'release'
 New-Item -ItemType Directory -Force $destination | Out-Null
-$path=Join-Path $destination 'HarmonyWin-0.1.5-x64.zip'
+$path=Join-Path $destination 'HarmonyWin-0.1.7-x64.zip'
 $zip=[IO.Compression.ZipFile]::Open($path,[IO.Compression.ZipArchiveMode]::Create)
 function Add-PackageEntry([string] $src,[string] $name) {
     $item=Get-Item -LiteralPath $src
@@ -25,6 +25,6 @@ try {
 $entries=[IO.Compression.ZipFile]::OpenRead($path)
 try{
     $entries.Entries | Where-Object FullName -Match '(^app/HarmonyWin.exe|hostfxr.dll|coreclr.dll|System.Windows.Forms.dll)$' | Format-Table FullName,Length
-    if($entries.Entries.FullName -match '(^|/)(state|Received)/|\.pem$'){throw 'Unexpected user data'}
+    if($entries.Entries.FullName -match '(^|/)(state|Received|harmony-win-received)/|\.pem$'){throw 'Unexpected user data'}
 }finally{$entries.Dispose()}
 Get-FileHash $path | Format-List

@@ -15,7 +15,9 @@ internal sealed partial class MainWindow
         tray.BalloonTipClicked+=(_,_)=>{if(request!=null)request.Activate();else ActivateWithFiles([]);};
         tray.Visible=true;
         trayMenu.AddRow("打开鸿传","\uE8A7",(_,_)=>ActivateWithFiles([]));
-        trayMenu.AddRow("打开接收文件夹",FolderIcon,(_,_)=>OpenDir(service.Inbox));
+        trayMenu.AddRow("打开接收文件夹",FolderIcon,(_,_)=>OpenInbox());
+        menu.AddRow("更改接收文件夹",FolderIcon,(_,_)=>Post(ChangeInbox));
+        trayMenu.AddRow("更改接收文件夹","\uE70F",(_,_)=>Post(ChangeInbox));
         var toggle=menu.AddRow("资源管理器右键发送","\uE724",toggle:true);
 
         menu.Opening+=(_,_)=>{try{toggle.Checked=ShellIntegration.MenuEnabled;}catch{toggle.Enabled=false;}};

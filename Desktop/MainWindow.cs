@@ -39,8 +39,8 @@ internal sealed partial class MainWindow : Form
     readonly Label brand=LabelOf("鸿传",18,true),device=LabelOf(TransferService.DeviceName,10,false,Grey),
         pickTitle=LabelOf("待发送",12,true),summary=LabelOf("可添加图片、视频和文档",9.5f,false,Grey),
         peerTitle=LabelOf("附近设备",12,true), recentTitle=LabelOf("传输记录",12,true),
-        shareTip=LabelOf("设备端请开启“华为分享”",9.5f,false,Grey),
-        hint=LabelOf("暂未发现设备\n请选择「所有人可见」后刷新",10,false,Grey),
+        shareTip=LabelOf("请开启华为分享，或打开互联应用",9.5f,false,Grey),
+        hint=LabelOf("暂未发现设备\n请确认设备在同一局域网且可见",10,false,Grey),
         empty=LabelOf("收发记录会显示在这里",10,false,Grey),
         status=LabelOf("●  正在启动",9,false,Grey), running=LabelOf("关闭窗口后在系统托盘运行",9,false,Grey);
     readonly PictureBox logo=new(){SizeMode=PictureBoxSizeMode.Zoom};
@@ -76,6 +76,7 @@ internal sealed partial class MainWindow : Form
         running.TextAlign=ContentAlignment.MiddleRight;
         settings.AccessibleName="设置与退出";
         tips.SetToolTip(settings,"设置与退出");
+        tips.SetToolTip(shareTip,"鸿蒙设备请开启华为分享，选择「所有人可见」。\nMac 请打开星河互联，iPhone 请打开 Petal Interconnect。");
 
         clearHistory.AccessibleName="清空传输记录";
         tips.SetToolTip(clearHistory,"只清空已结束的传输记录，保留文件");
@@ -212,11 +213,11 @@ internal sealed partial class MainWindow : Form
     {
         if(!ready)return;
         var current=service.Peers;
-        var key=string.Join("|",current.Select(p=>$"{p.Id}/{p.Name}/{p.Endpoint}/{p.Accepts}"));
+        var key=string.Join("|",current.Select(p=>$"{p.Id}/{p.Kind}/{p.Name}/{p.Endpoint}/{p.Accepts}"));
         if(key==fingerprint)return;
         fingerprint=key;
         var last=peers.SelectedItem as Peer;
-        peers.ReplaceItems(current,Array.FindIndex(current,p=>last!=null && p.Id==last.Id && p.Endpoint==last.Endpoint && p.Name==last.Name));
+        peers.ReplaceItems(current,Array.FindIndex(current,p=>last!=null && TransferService.SameTarget(p,last)));
         peers.Visible=current.Length!=0;
         hint.Visible=!peers.Visible;
         peerTitle.Text=current.Length==0?"附近设备":$"附近设备   {current.Length}";

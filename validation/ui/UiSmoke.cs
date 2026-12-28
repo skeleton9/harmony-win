@@ -17,6 +17,7 @@ internal static class UiSmoke
     {
         if (args is ["--loopback", var root]) { Loopback.Run(root).GetAwaiter().GetResult(); return 0; }
         AppleReceiveTests.Run();
+        var computers = ComputerDiscoveryTests.Run(Check);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         string[] paths = Directory.GetFiles(args.Single(), "HarmonyWin-*").Order().ToArray();
@@ -70,6 +71,14 @@ internal static class UiSmoke
         Check(!send.Enabled && Listed().SequenceEqual(paths), "unavailable receiver retains all pending files");
         peers.SelectedIndex=0;
         Check(send.Enabled && send.Text.Contains("发送"), "regular phone still supports sending");
+        peers.Items.Add(computers.Ready);
+        peers.Items.Add(computers.Idle);
+        peers.SelectedIndex=2;
+        Check(send.Enabled && send.Text.Contains("发送") && Listed().SequenceEqual(paths),
+            "selecting a ready computer enables sending the staged files");
+        peers.SelectedIndex=3;
+        Check(!send.Enabled && Listed().SequenceEqual(paths) && NeverStarted(),
+            "a visible computer with receiving off cannot send or discard staged files");
         peers.SelectedIndex=-1;
 
         CheckHistory(form);

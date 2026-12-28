@@ -15,7 +15,7 @@ namespace HarmonyWin.Desktop;
 public sealed record TransferEvent(bool Incoming, string PeerName, string FileName,
     string Status, long Bytes, long Total, bool Done = false, bool Success = false, string? Path = null, string[]? Paths = null);
 
-// Each Enqueue is one phone confirmation. Changed and confirm may run on worker threads.
+// Each Enqueue is one confirmation. Changed and confirm may run on worker threads.
 public sealed class TransferService : IAsyncDisposable
 {
     public const string DeviceName = "HarmonyWin-Lenovo";
@@ -180,14 +180,19 @@ public sealed class TransferService : IAsyncDisposable
         get
         {
             var d = discovery;
-            if (d == null) return [];
-            return d.Peers.Select(Copy).Where(p => p.IsVisible && p.Port != 0 &&
-                p.Kind is PeerKind.Phone or PeerKind.Tablet or PeerKind.Pad &&
-                Wire.IsPrivateIpv4(p.Ip) && IPAddress.TryParse(p.Ip, out var ip) &&
-                d.Nics.Any(n => n.Contains(ip)))
-                .OrderByDescending(p => p.Accepts).ThenBy(p => p.Name).ThenBy(p => p.Ip).ToArray();
+            return d == null ? [] : SelectPeers(d.Peers, d.Nics);
         }
     }
+
+    internal static Peer[] SelectPeers(IEnumerable<Peer> peers, IReadOnlyList<LocalNic> nics) =>
+        peers.Where(p => p.IsVisible && p.Port != 0 && !string.IsNullOrWhiteSpace(p.Id) &&
+            p.Kind is PeerKind.Phone or PeerKind.Tablet or PeerKind.Pad or PeerKind.Computer &&
+            Wire.IsPrivateIpv4(p.Ip) && IPAddress.TryParse(p.Ip, out var ip) &&
+            !nics.Any(n => n.Address.Equals(ip)) && nics.Any(n => n.Contains(ip)))
+            .Select(Copy).OrderByDescending(p => p.Accepts).ThenBy(p => p.Name).ThenBy(p => p.Ip).ToArray();
+
+    internal static bool SameTarget(Peer p, Peer target) =>
+        p.Id == target.Id && p.Kind == target.Kind && p.Name == target.Name && p.Endpoint == target.Endpoint;
 
     public void Enqueue(Peer peer, IEnumerable<string> files)
     {
@@ -210,7 +215,7 @@ public sealed class TransferService : IAsyncDisposable
         if (target.Port == 0 || !target.Accepts)
             throw new InvalidOperationException("设备未提供可用的接收端口。");
         if (testing && target.Ip == "127.0.0.1") return;
-        if (!Peers.Any(p => p.Accepts && p.Id == target.Id && p.Name == target.Name && p.Endpoint == target.Endpoint))
+        if (!Peers.Any(p => p.Accepts && SameTarget(p, target)))
             throw new InvalidOperationException("设备已离线或地址已改变，请刷新并重新选择");
     }
 
@@ -277,7 +282,7 @@ public sealed class TransferService : IAsyncDisposable
         }
         try
         {
-            // Hold read handles while the phone is asking for approval.
+            // Hold read handles while the other device is asking for approval.
             foreach (var path in files)
             {
                 ct.ThrowIfCancellationRequested();
@@ -331,7 +336,7 @@ public sealed class TransferService : IAsyncDisposable
         try
         {
             if (offer.FileCount is <= 0 or > Wire.MaxManifestEntries || offer.TotalBytes < 0 || offer.Folders != 0)
-                throw new IOException("请从手机直接分享文件，不支持文件夹");
+                throw new IOException("请选择文件直接分享，不支持文件夹");
             if (CheckDirectory(destination).AvailableFreeSpace < offer.TotalBytes)
                 throw new IOException("接收磁盘空间不足");
             if (!await confirm(offer, ct).WaitAsync(ct).ConfigureAwait(false))

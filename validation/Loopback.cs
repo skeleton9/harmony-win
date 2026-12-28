@@ -70,6 +70,8 @@ public static class Loopback
             change = () => b.SetInbox(next);
             var endpointA = a.StartLoopback();
             var endpointB = b.StartLoopback();
+            // Exercise a computer target and a mobile target in opposing directions.
+            endpointB.Kind = PeerKind.Computer;
             await CheckEarlyClose(b, endpointB, false);
             await CheckEarlyClose(b, endpointB, true);
             // Exercise both real upstream encoders without advertising on the LAN.

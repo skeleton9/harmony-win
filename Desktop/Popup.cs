@@ -29,25 +29,34 @@ internal sealed class Popup : ContextMenuStrip
     protected override void OnOpening(System.ComponentModel.CancelEventArgs e)
     {
         base.OnOpening(e);
-        Fit();
+        Fit(SourceControl?.UiDpi()??DeviceDpi);
     }
 
-    internal void Fit()
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        Fit(SourceControl?.UiDpi()??DeviceDpi);
+    }
+
+    Metrics metrics;
+    internal void Fit(int? dpi=null)
     {
         SuspendLayout();
-        int gap=this.Px(7);
+        metrics=new Metrics(dpi??DeviceDpi);
+        int gap=metrics.Px(7);
         Padding=new Padding(gap);
-        int width=this.Px(246);
+        int width=Math.Max(metrics.Px(216),Items.OfType<PopupRow>()
+            .Select(row=>row.RequiredWidth(metrics)+gap*2).DefaultIfEmpty().Max());
         int height=gap*2;
         foreach(ToolStripItem row in Items){
             row.Margin=Padding.Empty;
             row.AutoSize=false;
-            row.Size=new(width-gap*2,this.Px(row is ToolStripSeparator ? 11 : 42));
+            row.Size=new(width-gap*2,metrics.Px(row is ToolStripSeparator ? 11 : 42));
             height+=row.Height;
         }
         Size=new(width,height);
         ResumeLayout(true);
-        using var mask=Round(new RectangleF(0,0,Width,Height),this.Px(13));
+        using var mask=Round(new RectangleF(0,0,Width,Height),metrics.Px(13));
         Region=new Region(mask);
     }
 
@@ -71,17 +80,19 @@ internal sealed class Popup : ContextMenuStrip
     }
     sealed class PopupRow(string symbol,bool toggle,bool exit) : ToolStripMenuItem
     {
+        internal int RequiredWidth(Metrics ui) => ui.Measure(Text??"").Width+ui.Px(toggle?106:60);
         protected override void OnPaint(PaintEventArgs e)
         {
             var g=e.Graphics;
-            int U(int n)=>Owner!.Px(n);
+            var ui=((Popup)Owner!).metrics;
+            int U(int n)=>ui.Px(n);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.FillRectangle(Brushes.White,0,0,Width,Height);
             bool hover=Enabled && (Selected||Pressed);
             if(hover)Tile(g,new RectangleF(0,1,Width,Height-2),exit?C("FFF1EE"):BlueTint,U(9));
             Color fg=!Enabled?C("A7B4C6"):exit?Style.Error:hover?Blue:Ink;
-            Glyph(g,symbol,new(U(9),0,U(24),Height),!Enabled||exit||hover?fg:Grey,12);
-            Caption(g,Text??"",new(U(41),0,Width-U(toggle?98:51),Height),fg,10);
+            ui.Glyph(g,symbol,new(U(9),0,U(24),Height),!Enabled||exit||hover?fg:Grey,12);
+            ui.Caption(g,Text??"",new(U(41),0,Width-U(toggle?98:51),Height),fg,10);
             if(!toggle)return;
             var track=new RectangleF(Width-U(45),(Height-U(19))/2f,U(34),U(19));
             Tile(g,track,Checked?Blue:C("B7C3D5"),track.Height/2);

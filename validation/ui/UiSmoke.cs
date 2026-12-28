@@ -20,6 +20,7 @@ internal static class UiSmoke
         var computers = ComputerDiscoveryTests.Run(Check);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
+        DpiTests.Run(Check);
         string[] paths = Directory.GetFiles(args.Single(), "HarmonyWin-*").Order().ToArray();
         Check(paths.Select(Path.GetExtension).SequenceEqual([".jpg", ".mp4", ".zip"]), "fixture types");
         Type type = typeof(MainWindow);
@@ -42,6 +43,7 @@ internal static class UiSmoke
         Check(Get<ToolTip>("tips").GetToolTip(Get<Control>("folder"))?.Contains(service.Inbox) == true,
             "folder tooltip includes the current inbox");
         Check(!send.Enabled && files.Items.Count == 0, "empty list cannot send");
+        DpiTests.CheckLayout(form,Check);
 
         // Pretend the service is ready, to test selection independently of startup.
         Set("ready", true);

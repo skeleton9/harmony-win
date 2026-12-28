@@ -64,7 +64,7 @@ internal sealed partial class MainWindow : Form
         logo.Image=new Icon(Icon!,64,64).ToBitmap();
         BackColor=Paper;
         Font=Face();
-        AutoScaleMode=AutoScaleMode.None;
+        this.UseMonitorDpi();
         DoubleBuffered=true;
         StartPosition=FormStartPosition.CenterScreen;
         service=new(root,Confirm);
@@ -83,11 +83,11 @@ internal sealed partial class MainWindow : Form
 
         hint.Visible=empty.Visible=true; peers.Visible=history.Visible=cancel.Visible=false;
         pickTitle.BackColor=peerTitle.BackColor=recentTitle.BackColor=Color.White;
-        MinimumSize=SizeFromClientSize(new(this.Px(730),this.Px(512)));
         var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        SetMinimum(area);
         ClientSize=new(Math.Min(this.Px(852),area.Width-this.Px(36)),Math.Min(this.Px(608),area.Height-this.Px(65)));
         Resize+=(_,_)=>Arrange();
-        DpiChanged+=(_,_)=>Post(Arrange);
+        DpiChanged+=(_,_)=>Post(RefreshLayout);
         drop.Click+=(_,_)=>Choose();
         add.Click+=(_,_)=>Choose();
         clear.Click+=(_,_)=>{files.Items.Clear();SyncFiles();};
@@ -101,6 +101,12 @@ internal sealed partial class MainWindow : Form
         };
         send.Click+=(_,_)=>SendFiles();
         peers.SelectedIndexChanged+=(_,_)=>UpdateSend();
+        peers.MouseMove+=(_,e)=>{
+            string name=peers.ClippedDeviceName(e.Location);
+            if(tips.GetToolTip(peers)!=name)tips.SetToolTip(peers,name);
+        };
+        peers.MouseLeave+=(_,_)=>tips.SetToolTip(peers,null);
+        peers.MouseWheel+=(_,_)=>tips.SetToolTip(peers,null);
         cancel.Click+=(_,_)=>service.Cancel();
         clearHistory.Click+=(_,_)=>ClearHistory();
         history.RemoveItem+=index=>RemoveHistory((Entry)history.Items[index]);
@@ -113,7 +119,7 @@ internal sealed partial class MainWindow : Form
         };
         history.KeyDown+=(_,e)=>{if(e.KeyCode==Keys.Enter && history.SelectedItem is Entry item){e.SuppressKeyPress=true;InspectHistory(item);}};
         settings.Click+=(_,_)=>{
-            menu.Fit();
+            menu.Fit(DeviceDpi);
             menu.Show(settings,new Point(settings.Width,settings.Height+this.Px(6)),ToolStripDropDownDirection.BelowLeft);
         };
         SetupTray();
@@ -138,10 +144,10 @@ internal sealed partial class MainWindow : Form
             if(e.KeyCode==Keys.F5)service.Scan();
         };
         SyncFiles();
-        Arrange();
         service.Changed+=t=>Post(()=>OnTransfer(t));
         pulse.Tick+=(_,_)=>UpdatePeers();
         Shown+=(_,_)=>{
+            RefreshLayout();
             try{
                 service.Start();RestoreHistory();
                 ready=true;
@@ -151,27 +157,62 @@ internal sealed partial class MainWindow : Form
             }catch(Exception ex){status.Text="●  启动失败";status.ForeColor=Style.Error;Warn(ex.Message);}
         };
     }
+    void SetMinimum(Rectangle area)
+    {
+        var min=SizeFromClientSize(new(this.Px(730),this.Px(512)));
+        MinimumSize=new(Math.Min(min.Width,area.Width),Math.Min(min.Height,area.Height));
+    }
+    void RefreshLayout()
+    {
+        SetMinimum(Screen.FromControl(this).WorkingArea);
+        Arrange();
+        Invalidate(true);
+    }
     void Arrange()
     {
         if(WindowState==FormWindowState.Minimized)return;
         int w=(int)Math.Round(ClientSize.Width*96d/DeviceDpi);
         int h=(int)Math.Round(ClientSize.Height*96d/DeviceDpi);
-        int right=(int)(w*.394),left=w-right-64,ch=Math.Clamp(h-298,266,352);
+        int right=(int)(w*.394),left=w-right-64,ch=Math.Clamp(h-298,Math.Clamp(h-238,205,266),352);
         int bottom=90+ch, bh=h-bottom-38;
-        logo.Box(25,18,38,38); brand.Box(72,13,73,45);device.Box(146,22,w-384,30);
-        folder.Box(w-204,18,130,38);settings.Box(w-64,18,40,38);
+        // Work in physical pixels for content measured by GDI. Reserve space
+        // from the right edge, then give the remaining width to the label.
+        int U(int value)=>this.Px(value);
+        int Place(ActionButton button,int end,int y,int height,string? reserve=null)
+        {
+            var preferred=button.PreferredFor(DeviceDpi);
+            int width=preferred.Width;
+            if(reserve!=null)width=Math.Max(width,button.PreferredFor(DeviceDpi,reserve).Width);
+            button.SetBounds(end-width,U(y),width,Math.Max(U(height),preferred.Height));
+            return button.Left;
+        }
+        void Title(Label label,int start,int end,int y,int height) =>
+            label.SetBounds(U(start),U(y),Math.Max(0,end-U(start+6)),U(height));
+        logo.Box(25,18,38,38);brand.Box(72,13,73,45);
+        int gear=Place(settings,ClientSize.Width-U(24),18,38);
+        int inbox=Place(folder,gear-U(10),18,38);
+        Title(device,146,inbox,22,30);
         pick.Box(24,74,left,ch);nearby.Box(40+left,74,right,ch);
         recent.Box(24,bottom,w-48,bh);
         status.Box(26,h-36,300,32);running.Box(w-330,h-36,306,32);
-        pickTitle.Box(18,10,110,34);add.Box(left-174,9,104,34);clear.Box(left-67,9,51,34);
+        int pickEnd=pick.Width-U(14);
+        int clearLeft=Place(clear,pickEnd,9,34);
+        int addLeft=Place(add,files.Items.Count==0?pickEnd:clearLeft-U(3),9,34);
+        Title(pickTitle,18,addLeft,10,34);
         drop.Box(18,53,left-36,ch-101);files.Box(14,52,left-28,ch-100);
         summary.Box(18,ch-42,left-36,32);
-        peerTitle.Box(18,10,154,34);refresh.Box(right-97,9,84,34);
+        int scan=Place(refresh,nearby.Width-U(13),9,34,"查找中");
+        Title(peerTitle,18,scan,10,34);
         shareTip.Box(18,41,right-36,23);
         peers.Box(12,70,right-24,ch-139);hint.Box(12,70,right-24,ch-139);
         send.Box(17,ch-59,right-34,42);
-        recentTitle.Box(18,9,180,32);cancel.Box(w-242,9,96,31);clearHistory.Box(w-140,9,78,31);
-        history.Box(13,45,w-74,Math.Max(54,(bh-55)/54*54));empty.Box(15,39,w-78,bh-49);
+        int historyEnd=Place(clearHistory,recent.Width-U(14),9,32);
+        int cancelLeft=Place(cancel,historyEnd-U(6),9,32);
+        Title(recentTitle,18,cancelLeft,9,32);
+        int rowHeight=U(54);
+        int rows=Math.Max(1,(recent.Height-U(53))/rowHeight);
+        history.SetBounds(U(13),U(45),recent.Width-U(26),Math.Min(rows*rowHeight,Math.Max(0,recent.Height-U(50))));
+        empty.Box(15,39,w-78,bh-49);
         files.ItemHeight=this.Px(42);peers.ItemHeight=history.ItemHeight=this.Px(54);
     }
     internal void Post(Action a)
@@ -206,6 +247,7 @@ internal sealed partial class MainWindow : Form
     {
         int n=files.Items.Count;
         drop.Visible=n==0;files.Visible=clear.Visible=n>0;
+        Arrange();
         summary.Text=n==0?"可添加图片、视频和文档":$"已选 {n} 个文件    ·    {Bytes(files.Items.Cast<Pick>().Sum(f=>f.Size))}";
         UpdateSend();
     }
@@ -216,6 +258,7 @@ internal sealed partial class MainWindow : Form
         var key=string.Join("|",current.Select(p=>$"{p.Id}/{p.Kind}/{p.Name}/{p.Endpoint}/{p.Accepts}"));
         if(key==fingerprint)return;
         fingerprint=key;
+        tips.SetToolTip(peers,null);
         var last=peers.SelectedItem as Peer;
         peers.ReplaceItems(current,Array.FindIndex(current,p=>last!=null && TransferService.SameTarget(p,last)));
         peers.Visible=current.Length!=0;

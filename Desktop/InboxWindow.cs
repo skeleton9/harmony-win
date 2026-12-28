@@ -34,7 +34,7 @@ internal sealed class InboxWindow : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
-        AutoScaleMode = AutoScaleMode.None;
+        this.UseMonitorDpi();
         ClientSize = new(this.Px(532), this.Px(204));
 
         var title = MainWindow.LabelOf("文件保存位置", 12, true);
@@ -50,14 +50,24 @@ internal sealed class InboxWindow : Form
         var save = new ActionButton("保存", primary: true);
         Controls.AddRange([title, frame, browse, hint, reset, cancel, save]);
         frame.Controls.Add(path);
-        title.Box(24, 14, 484, 32);
-        frame.Box(22, 54, 386, 42);
-        path.Box(13, 11, 360, 22);
-        browse.Box(416, 54, 94, 42);
-        hint.Box(25, 99, 482, 29);
-        reset.Box(12, 142, 112, 40);
-        cancel.Box(304, 142, 96, 40);
-        save.Box(410, 142, 100, 40);
+        void Arrange()
+        {
+            int U(int n) => this.Px(n);
+            int right = ClientSize.Width - U(22);
+            title.Box(24, 14, 484, 32);
+            int browseWidth = browse.PreferredFor(DeviceDpi).Width;
+            browse.SetBounds(right - browseWidth, U(54), browseWidth, U(42));
+            frame.SetBounds(U(22), U(54), browse.Left - U(30), U(42));
+            path.SetBounds(U(13), (frame.Height - path.PreferredHeight) / 2, frame.Width - U(26), path.PreferredHeight);
+            hint.Box(25, 99, 482, 29);
+            reset.SetBounds(U(12), U(142), reset.PreferredFor(DeviceDpi).Width, U(40));
+            int width = Math.Max(U(96), Math.Max(save.PreferredFor(DeviceDpi).Width, cancel.PreferredFor(DeviceDpi).Width));
+            save.SetBounds(right - width, U(142), width, U(40));
+            cancel.SetBounds(save.Left - U(10) - width, U(142), width, U(40));
+        }
+        Arrange();
+        Shown += (_, _) => Arrange();
+        DpiChanged += (_, _) => BeginInvoke(Arrange);
         AcceptButton = save;
         CancelButton = cancel;
         ActiveControl = path;

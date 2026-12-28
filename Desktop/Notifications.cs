@@ -130,7 +130,7 @@ internal sealed class OfferWindow : Form
         StartPosition=FormStartPosition.Manual;
         MinimizeBox=MaximizeBox=false;
         TopMost=true;
-        AutoScaleMode=AutoScaleMode.None;
+        this.UseMonitorDpi();
         ClientSize=new(this.Px(378),this.Px(195));
         var work=Screen.PrimaryScreen!.WorkingArea;
         Location=new(work.Right-Width-this.Px(18),work.Bottom-Height-this.Px(18));

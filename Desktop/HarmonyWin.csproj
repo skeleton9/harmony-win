@@ -9,7 +9,7 @@
     <ApplicationIcon>HarmonyWin.ico</ApplicationIcon>
     <AppHostDotNetSearch>AppRelative;Global</AppHostDotNetSearch>
     <AppHostRelativeDotNet>..\.sdk</AppHostRelativeDotNet>
-    <Version>0.1.16</Version>
+    <Version>0.1.17</Version>
     <Product>鸿传 HarmonyWin</Product>
     <Description>鸿传 • 局域网文件互传</Description>
     <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>

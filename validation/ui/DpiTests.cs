@@ -15,12 +15,18 @@ internal static class DpiTests
         T Get<T>(string field) => (T)typeof(MainWindow).GetField(field,fields)!.GetValue(form)!;
         var buttons = new[]{"settings","folder","add","refresh","clearHistory","cancel","send"}.Select(Get<ActionButton>).ToArray();
         var peers = Get<Rows>("peers");
+        var tip = Get<ShareTips>("shareTip");
+        check(tip.AccessibleName is string instructions &&
+            instructions.Contains("请开启华为分享，且与电脑连接同一WiFi") &&
+            instructions.Contains("苹果设备请打开 鸿蒙星河互联APP"),
+            "both complete share tips are accessible without waiting for rotation");
         var history = Get<Rows>("history");
         var menu = Get<Popup>("menu");
         form.StartPosition = FormStartPosition.Manual;
         _ = form.Handle;
         foreach(var button in buttons)_ = button.Handle;
         _ = peers.Handle;
+        _ = tip.Handle;
         _ = history.Handle;
         var original = form.Bounds;
         try
@@ -46,6 +52,10 @@ internal static class DpiTests
                         caption+" button hit areas are separate");
                     check(history.Height%history.ItemHeight==0 && history.ItemHeight==ui.Px(54),
                         caption+" history uses complete rows");
+                    var textSize=tip.GetPreferredSize(new Size(tip.Width,0));
+                    check(textSize.Width<=tip.Width && textSize.Height<=tip.Height &&
+                        tip.Bottom<peers.Top && peers.Height>=peers.ItemHeight,
+                        $"{caption} nearby hint {textSize} fits in {tip.Size} above the device list");
                     var point=new Point(ui.Px(56),ui.Px(15));
                     if(width>=852)check(peers.ClippedDeviceName(point)=="",caption+" ordinary computer name fits");
                     string name=sample.Name;
@@ -135,6 +145,13 @@ internal static class DpiTests
         foreach (int dpi in new[] { 96, 120, 144, 168, 192, 240 })
         {
             var metrics = new Style.Metrics(dpi);
+            var widths = new[] { 200, 251, 299 }.Select(w => metrics.Px(w)).ToArray();
+            var tips = widths.Select(w => ShareTips.MeasureTips(dpi, w)).ToArray();
+            check(tips.Select((s,i) => s.Width > 0 && s.Width <= widths[i] &&
+                s.Height > 0 && s.Height <= metrics.Px(46) + 1).All(fits => fits),
+                $"{dpi} dpi: both share tips fit narrow, default and wide panels");
+            check(tips[0].Height > tips[2].Height && tips[2].Height <= metrics.Px(24) + 1,
+                $"{dpi} dpi: narrow share tips wrap and wide tips fit one line");
             int tolerance = Math.Max(3, metrics.Px(3));
             int measured = metrics.Measure("添加文件").Width;
             check(measured > previous && metrics.Px(96) == dpi, $"{dpi} dpi: text and layout scale together");

@@ -28,6 +28,7 @@ internal static class DesktopProgram
 }
 internal sealed partial class MainWindow : Form
 {
+    readonly ShareTips shareTip=new();
     readonly Card pick=new(), nearby=new(), recent=new();
     readonly Rows files=new(RowKind.Files), peers=new(RowKind.Devices), history=new(RowKind.Transfers);
     readonly DropArea drop=new();
@@ -39,7 +40,6 @@ internal sealed partial class MainWindow : Form
     readonly Label brand=LabelOf("鸿传",18,true),device=LabelOf(TransferService.DeviceName,10,false,Grey),
         pickTitle=LabelOf("待发送",12,true),summary=LabelOf("可添加图片、视频和文档",9.5f,false,Grey),
         peerTitle=LabelOf("附近设备",12,true), recentTitle=LabelOf("传输记录",12,true),
-        shareTip=LabelOf("请开启华为分享，或打开互联应用",9.5f,false,Grey),
         hint=LabelOf("暂未发现设备\n请确认设备在同一局域网且可见",10,false,Grey),
         empty=LabelOf("收发记录会显示在这里",10,false,Grey),
         status=LabelOf("●  正在启动",9,false,Grey), running=LabelOf("关闭窗口后在系统托盘运行",9,false,Grey);
@@ -76,7 +76,9 @@ internal sealed partial class MainWindow : Form
         running.TextAlign=ContentAlignment.MiddleRight;
         settings.AccessibleName="设置与退出";
         tips.SetToolTip(settings,"设置与退出");
-        tips.SetToolTip(shareTip,"鸿蒙设备请开启华为分享，选择「所有人可见」。\nMac 请打开星河互联，iPhone 请打开 Petal Interconnect。");
+        tips.SetToolTip(clear,"只清空待发送列表，保留原文件和已提交的任务");
+        tips.SetToolTip(summary,"发送后保留清单，可重试或选择其他设备继续发送");
+        tips.SetToolTip(shareTip,shareTip.AccessibleName+"\n鸿蒙设备请选择「所有人可见」。使用 Petal Interconnect 时请保持应用在前台。");
 
         clearHistory.AccessibleName="清空传输记录";
         tips.SetToolTip(clearHistory,"只清空已结束的传输记录，保留文件");
@@ -86,7 +88,7 @@ internal sealed partial class MainWindow : Form
         var area=Screen.FromPoint(Cursor.Position).WorkingArea;
         SetMinimum(area);
         ClientSize=new(Math.Min(this.Px(852),area.Width-this.Px(36)),Math.Min(this.Px(608),area.Height-this.Px(65)));
-        Resize+=(_,_)=>Arrange();
+        Resize+=(_,_)=>{shareTip.SyncPlayback();Arrange();};
         DpiChanged+=(_,_)=>Post(RefreshLayout);
         drop.Click+=(_,_)=>Choose();
         add.Click+=(_,_)=>Choose();
@@ -107,7 +109,7 @@ internal sealed partial class MainWindow : Form
         };
         peers.MouseLeave+=(_,_)=>tips.SetToolTip(peers,null);
         peers.MouseWheel+=(_,_)=>tips.SetToolTip(peers,null);
-        cancel.Click+=(_,_)=>service.Cancel();
+        cancel.Click+=(_,_)=>{service.Cancel();UpdateSend();};
         clearHistory.Click+=(_,_)=>ClearHistory();
         history.RemoveItem+=index=>RemoveHistory((Entry)history.Items[index]);
         history.MouseClick+=(_,e)=>{
@@ -203,9 +205,13 @@ internal sealed partial class MainWindow : Form
         summary.Box(18,ch-42,left-36,32);
         int scan=Place(refresh,nearby.Width-U(13),9,34,"查找中");
         Title(peerTitle,18,scan,10,34);
-        shareTip.Box(18,41,right-36,23);
-        peers.Box(12,70,right-24,ch-139);hint.Box(12,70,right-24,ch-139);
+        int tipWidth=U(right-36);
+        int tipHeight=shareTip.GetPreferredSize(new Size(tipWidth,0)).Height;
+        shareTip.SetBounds(U(18),U(41),tipWidth,tipHeight);
         send.Box(17,ch-59,right-34,42);
+        int listTop=shareTip.Bottom+U(6);
+        peers.SetBounds(U(12),listTop,U(right-24),Math.Max(0,send.Top-U(10)-listTop));
+        hint.Bounds=peers.Bounds;
         int historyEnd=Place(clearHistory,recent.Width-U(14),9,32);
         int cancelLeft=Place(cancel,historyEnd-U(6),9,32);
         Title(recentTitle,18,cancelLeft,9,32);
@@ -266,17 +272,32 @@ internal sealed partial class MainWindow : Form
         peerTitle.Text=current.Length==0?"附近设备":$"附近设备   {current.Length}";
         UpdateSend();
     }
+    string[] SelectedPaths() => files.Items.Cast<Pick>().Select(f=>f.Path).ToArray();
+
     void UpdateSend()
     {
-        send.Enabled=ready&&peers.SelectedItem is Peer {Accepts:true,Port:>0}&&files.Items.Count>0;
-        send.Text=files.Items.Count==0?"发送文件":peers.SelectedItem==null?"请选择目标设备":peers.SelectedItem is Peer {Accepts:false}?"请在设备上开启接收":$"发送 {files.Items.Count} 个文件";
+        var peer=peers.SelectedItem as Peer;
+        int count=files.Items.Count;
+        bool pending=service.HasPendingSends;
+        cancel.Visible=pending;
+        var state=peer!=null && count>0 && pending
+            ? service.GetSendState(peer,SelectedPaths()) : SendState.None;
+        send.Enabled=ready && peer is {Accepts:true,Port:>0} && count>0 && state==SendState.None;
+        send.Text=state switch {
+            SendState.Sending => $"正在发送 {count} 个文件",
+            SendState.Queued => $"已排队 {count} 个文件",
+            _ when count==0 => "发送文件",
+            _ when peer==null => "请选择目标设备",
+            _ when !peer.Accepts || peer.Port==0 => "请在设备上开启接收",
+            _ => $"发送 {count} 个文件"
+        };
     }
     void SendFiles()
     {
-        if(peers.SelectedItem is not Peer {Accepts:true} p)return;
+        if(!send.Enabled || peers.SelectedItem is not Peer {Accepts:true} p)return;
         try{
-            service.Enqueue(p,files.Items.Cast<Pick>().Select(f=>f.Path));
-            files.Items.Clear();SyncFiles();
+            service.Enqueue(p,SelectedPaths());
+            UpdateSend();
         }catch(Exception ex){Warn(ex.Message);}
     }
     void Warn(string message)=>MessageBox.Show(this,message,"鸿传",MessageBoxButtons.OK,MessageBoxIcon.Information);

@@ -15,7 +15,12 @@ internal static class UiSmoke
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is ["--loopback", var root]) { Loopback.Run(root).GetAwaiter().GetResult(); return 0; }
+        if (args is ["--loopback", var root])
+        {
+            PendingLoopback.Run(root).GetAwaiter().GetResult();
+            Loopback.Run(root).GetAwaiter().GetResult();
+            return 0;
+        }
         AppleReceiveTests.Run();
         var computers = ComputerDiscoveryTests.Run(Check);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -81,6 +86,43 @@ internal static class UiSmoke
         peers.SelectedIndex=3;
         Check(!send.Enabled && Listed().SequenceEqual(paths) && NeverStarted(),
             "a visible computer with receiving off cannot send or discard staged files");
+
+        // Hold the worker idle so the real button handler can enqueue a loopback
+        // batch without starting a listener, sending packets or showing a prompt.
+        var testing = typeof(TransferService).GetField("testing", Private)!;
+        var worker = typeof(TransferService).GetField("worker", Private)!;
+        void Click(Control button) => typeof(Control).GetMethod("OnClick", Private)!.Invoke(button, [EventArgs.Empty]);
+        worker.SetValue(service, Task.CompletedTask);
+        testing.SetValue(service, true);
+        try
+        {
+            peers.SelectedIndex=0;
+            var target=(Peer)peers.SelectedItem!;
+            Click(send);
+            Check(Listed().SequenceEqual(paths) && !send.Enabled && send.Text.Contains("排队") &&
+                service.GetSendState(target, paths)==SendState.Queued, "submit retains the entire list and blocks a duplicate");
+            peers.SelectedIndex=2;
+            Check(send.Enabled && Listed().SequenceEqual(paths), "same selection available for another device");
+            peers.SelectedIndex=0;
+            ClickDelete(files,0);
+            Check(send.Enabled && Listed().SequenceEqual(paths.Skip(1)) &&
+                service.GetSendState(target,paths)==SendState.Queued, "editing the selection leaves the submitted snapshot alone");
+            form.AddFiles([paths[0]]);
+            Check(!send.Enabled, "re-adding the same file in a different order does not enable duplicate submission");
+            Click(Get<Control>("cancel"));
+            Check(!service.HasPendingSends && send.Enabled && Listed().SequenceEqual(paths.Skip(1).Append(paths[0])),
+                "cancel keeps the edited list and immediately enables retry");
+            Click(send);
+            Click(Get<Control>("clear"));
+            Check(files.Items.Count==0 && !send.Enabled && paths.All(File.Exists) &&
+                service.GetSendState(target,paths)==SendState.Queued, "manual clear affects only the selection");
+        }
+        finally
+        {
+            service.Cancel();
+            testing.SetValue(service,false);
+            worker.SetValue(service,null);
+        }
         peers.SelectedIndex=-1;
 
         CheckHistory(form);

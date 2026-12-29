@@ -63,7 +63,7 @@ internal sealed partial class MainWindow
             var prior=(Entry)history.Items[i];
             if(!prior.Transfer.Done && prior.Transfer.Incoming==e.Incoming){
                 history.Items[i]=record;
-                Finish();
+                if(e.Done)Finish();
                 return;
             }
         }
@@ -74,7 +74,7 @@ internal sealed partial class MainWindow
         void Finish(){
             empty.Visible=false;
             history.Visible=true;
-            if(!e.Incoming)cancel.Visible=!e.Done;
+            if(!e.Incoming)UpdateSend();
             if(!e.Done)return;
             SyncHistory();
             SaveHistory(history.Items.Cast<Entry>());
@@ -100,7 +100,7 @@ internal sealed partial class MainWindow
     async Task Quit()
     {
         if(quitting)return;
-        if(history.Items.Cast<Entry>().Any(x=>!x.Transfer.Done)&&MessageBox.Show(this,"退出将中断传输，确定退出吗？","鸿传",MessageBoxButtons.YesNo,
+        if((service.HasPendingSends || history.Items.Cast<Entry>().Any(x=>!x.Transfer.Done))&&MessageBox.Show(this,"退出将中断传输，确定退出吗？","鸿传",MessageBoxButtons.YesNo,
             MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         quitting=true;Enabled=false;
         request?.Close();

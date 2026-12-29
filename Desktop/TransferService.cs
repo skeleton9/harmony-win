@@ -15,6 +15,8 @@ namespace HarmonyWin.Desktop;
 public sealed record TransferEvent(bool Incoming, string PeerName, string FileName,
     string Status, long Bytes, long Total, bool Done = false, bool Success = false, string? Path = null, string[]? Paths = null);
 
+internal enum SendState { None, Queued, Sending }
+
 // Each Enqueue is one confirmation. Changed and confirm may run on worker threads.
 public sealed class TransferService : IAsyncDisposable
 {
@@ -30,6 +32,7 @@ public sealed class TransferService : IAsyncDisposable
     LanDiscovery? discovery;
     ShareReceiver? receiver;
     CancellationTokenSource? sending;
+    Batch? active;
     Task? worker;
     bool stopped;
     bool testing;
@@ -194,6 +197,27 @@ public sealed class TransferService : IAsyncDisposable
     internal static bool SameTarget(Peer p, Peer target) =>
         p.Id == target.Id && p.Kind == target.Kind && p.Name == target.Name && p.Endpoint == target.Endpoint;
 
+    internal bool HasPendingSends
+    {
+        get { lock (gate) return active != null || queue.Count != 0; }
+    }
+
+    internal SendState GetSendState(Peer peer, string[] paths)
+    {
+        lock (gate) return FindBatch(peer, paths);
+    }
+
+    // Both the picker and Enqueue supply unique, absolute paths. Reordering
+    // them doesn't make a new batch, but choosing a different device does.
+    SendState FindBatch(Peer peer, string[] paths)
+    {
+        HashSet<string>? selected = null;
+        bool Matches(Batch batch) => batch.Files.Length == paths.Length && SameTarget(batch.Peer, peer) &&
+            (selected ??= new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase)).SetEquals(batch.Files);
+        if (active != null && Matches(active)) return SendState.Sending;
+        return queue.Any(Matches) ? SendState.Queued : SendState.None;
+    }
+
     public void Enqueue(Peer peer, IEnumerable<string> files)
     {
         var paths = files.Select(ValidateFile).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -205,6 +229,7 @@ public sealed class TransferService : IAsyncDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(stopped, this);
+            if (FindBatch(batch.Peer, paths) != SendState.None) return;
             queue.Enqueue(batch);
             worker ??= Task.Run(DrainAsync);
         }
@@ -248,15 +273,18 @@ public sealed class TransferService : IAsyncDisposable
             lock (gate)
             {
                 if (stopped || queue.Count == 0) { worker = null; return; }
-                batch = queue.Dequeue();
+                active = batch = queue.Dequeue();
                 sending = cancel;
             }
-            try { await SendAsync(batch, cancel.Token).ConfigureAwait(false); }
-            finally { lock (gate) sending = null; }
+            TransferEvent result;
+            try { result = await SendAsync(batch, cancel.Token).ConfigureAwait(false); }
+            finally { lock (gate) { active = null; sending = null; } }
+            // A completion handler may retry immediately, even if no progress was reported.
+            Publish(result);
         }
     }
 
-    async Task SendAsync(Batch batch, CancellationToken ct)
+    async Task<TransferEvent> SendAsync(Batch batch, CancellationToken ct)
     {
         var (peer, files) = batch;
         var label = files.Length == 1 ? Path.GetFileName(files[0]) : $"{files.Length} 个文件";
@@ -301,13 +329,13 @@ public sealed class TransferService : IAsyncDisposable
             var result = await sender.SendAsync(peer, files, Report, ct).ConfigureAwait(false);
             var ok = result.Success && result.Files == files.Length && result.Bytes == total;
             var status = ok ? "发送完成" : result.Error ?? "对方未完整接收";
-            Publish(new(false, peer.Name, label, status, result.Bytes, total, true, ok,
-                files.Length == 1 ? files[0] : Path.GetDirectoryName(files[0]), files));
+            return new(false, peer.Name, label, status, result.Bytes, total, true, ok,
+                files.Length == 1 ? files[0] : Path.GetDirectoryName(files[0]), files);
         }
         catch (Exception ex)
         {
-            Publish(new(false, peer.Name, label, ct.IsCancellationRequested ? "已取消" : ex.Message,
-                sent, total, true));
+            return new(false, peer.Name, label, ct.IsCancellationRequested ? "已取消" : ex.Message,
+                sent, total, true);
         }
         finally { foreach (var file in open) file.Dispose(); }
     }

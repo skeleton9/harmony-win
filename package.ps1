@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $destination=Join-Path $PSScriptRoot 'release'
 New-Item -ItemType Directory -Force $destination | Out-Null
-$path=Join-Path $destination 'HarmonyWin-0.1.16-x64.zip'
+$path=Join-Path $destination 'HarmonyWin-0.1.17-x64.zip'
 $zip=[IO.Compression.ZipFile]::Open($path,[IO.Compression.ZipArchiveMode]::Create)
 function Add-PackageEntry([string] $src,[string] $name) {
     $item=Get-Item -LiteralPath $src

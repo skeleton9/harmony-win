@@ -78,10 +78,12 @@ internal sealed partial class MainWindow
             if(!e.Done)return;
             SyncHistory();
             SaveHistory(history.Items.Cast<Entry>());
-            Notify(e.Success?e.Status:e.Incoming?"接收未完成":"发送未完成",
-                $"{e.PeerName} · {e.FileName} · {(e.Success?Bytes(e.Bytes):e.Status)}");
+            var title=e.Success||e.Unconfirmed?e.Status:e.Incoming?"接收未完成":"发送未完成";
+            var detail=e.Unconfirmed?"请先在对方设备上核对文件，避免重复发送":e.Success?Bytes(e.Bytes):e.Status;
+            Notify(title,$"{e.PeerName} · {e.FileName} · {detail}");
             try{
-                var line=new { time=DateTimeOffset.Now, incoming=e.Incoming,success=e.Success,bytes=e.Bytes,total=e.Total,status=e.Status };
+                var line=new { time=DateTimeOffset.Now, incoming=e.Incoming,success=e.Success,bytes=e.Bytes,total=e.Total,status=e.Status,
+                    files=e.Paths?.Length,confirmedFiles=e.ConfirmedFiles,unconfirmed=e.Unconfirmed };
                 File.AppendAllText(Path.Combine(root,"state","transfers.jsonl"),System.Text.Json.JsonSerializer.Serialize(line)+Environment.NewLine);
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }

@@ -18,14 +18,16 @@ $desktop="$root\Desktop"
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RestoreSources>.</RestoreSources>
+    <HarmonyWinSenderSource>$work\ShareSender.cs</HarmonyWinSenderSource>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$core\DeviceIdentity.cs;$core\Network\*.cs;$core\Protocol\*.cs;$core\Transfer\*.cs"
              Exclude="$core\Transfer\ShareSender.cs;$core\Transfer\ShareProtocol.cs" />
-    <Compile Include="$desktop\AppleReceive.cs;$desktop\TransferService.cs;$desktop\ReceiverStages.cs;$desktop\InboxLocation.cs;$desktop\LanDiscovery.cs;$PSScriptRoot\Loopback.cs" />
+    <Compile Include="$desktop\AppleReceive.cs;$desktop\TransferService.cs;$desktop\SendCompletion.cs;$desktop\ReceiverStages.cs;$desktop\InboxLocation.cs;$desktop\LanDiscovery.cs;$PSScriptRoot\Loopback.cs" />
     <Reference Include="BouncyCastle.Cryptography"><HintPath>$root\.bc\lib\net6.0\BouncyCastle.Cryptography.dll</HintPath></Reference>
   </ItemGroup>
   <Import Project="$root\build\ReceiverStages.targets" />
+  <Import Project="$root\build\SenderCompletion.targets" />
 </Project>
 "@ | Set-Content -LiteralPath "$work\Check.csproj" -Encoding utf8
 'await HarmonyWin.Desktop.Loopback.Run(args.Single());' | Set-Content -LiteralPath "$work\Main.cs" -Encoding utf8

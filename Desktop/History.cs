@@ -71,7 +71,8 @@ internal sealed partial class MainWindow
     {
         var t=item.Transfer;
         if(!t.Success){
-            Warn($"{Clean(t.PeerName)}\n{Clean(t.FileName)}\n{Clean(t.Status)}");
+            var advice=t.Unconfirmed?"\n请先在对方设备上核对文件，避免重复发送。":"";
+            Warn($"{Clean(t.PeerName)}\n{Clean(t.FileName)}\n{Clean(t.Status)}{advice}");
             return;
         }
         try{

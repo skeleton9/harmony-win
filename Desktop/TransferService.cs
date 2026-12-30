@@ -13,7 +13,8 @@ using LumiShare.Core.Transfer;
 namespace HarmonyWin.Desktop;
 
 public sealed record TransferEvent(bool Incoming, string PeerName, string FileName,
-    string Status, long Bytes, long Total, bool Done = false, bool Success = false, string? Path = null, string[]? Paths = null);
+    string Status, long Bytes, long Total, bool Done = false, bool Success = false, string? Path = null, string[]? Paths = null,
+    bool Unconfirmed = false, int? ConfirmedFiles = null);
 
 internal enum SendState { None, Queued, Sending }
 
@@ -294,8 +295,10 @@ public sealed class TransferService : IAsyncDisposable
         void Report(SendProgress p)
         {
             if (p.Phase is SendPhase.Completed or SendPhase.Failed or SendPhase.Cancelled) return;
+            bool awaiting = p.Phase == SendPhase.Transferring && total > 0 && p.Bytes == total;
+            bool justWritten = awaiting && sent < total;
             sent = p.Bytes;
-            if (previous == p.Phase && Environment.TickCount64 < next) return;
+            if (!justWritten && previous == p.Phase && Environment.TickCount64 < next) return;
             next = Environment.TickCount64 + 100;
             previous = p.Phase;
             var status = p.Phase switch
@@ -304,9 +307,10 @@ public sealed class TransferService : IAsyncDisposable
                 SendPhase.Handshaking => "建立连接",
                 SendPhase.WaitingApproval => "等待对方接收",
                 SendPhase.PreparingChannels => "准备发送",
+                SendPhase.Transferring when awaiting => "等待设备确认",
                 _ => "正在发送"
             };
-            Publish(new(false, peer.Name, p.CurrentFile ?? label, status, p.Bytes, total));
+            Publish(new(false, peer.Name, awaiting ? label : p.CurrentFile ?? label, status, p.Bytes, total));
         }
         try
         {
@@ -327,10 +331,11 @@ public sealed class TransferService : IAsyncDisposable
                 BatchBytes = 1
             });
             var result = await sender.SendAsync(peer, files, Report, ct).ConfigureAwait(false);
-            var ok = result.Success && result.Files == files.Length && result.Bytes == total;
+            var ok = result.Success && sender.ConfirmedFiles == files.Length && result.Files == files.Length && result.Bytes == total;
             var status = ok ? "发送完成" : result.Error ?? "对方未完整接收";
             return new(false, peer.Name, label, status, result.Bytes, total, true, ok,
-                files.Length == 1 ? files[0] : Path.GetDirectoryName(files[0]), files);
+                files.Length == 1 ? files[0] : Path.GetDirectoryName(files[0]), files,
+                sender.Unconfirmed, sender.ConfirmedFiles);
         }
         catch (Exception ex)
         {

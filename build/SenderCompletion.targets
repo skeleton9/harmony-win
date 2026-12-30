@@ -1,0 +1,72 @@
+<Project>
+  <!-- Adapt the pinned sender in obj only. The Apple loopback supplies its own copy. -->
+  <UsingTask TaskName="GenerateHarmonyWinSender" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Original ParameterType="System.String" Required="true" />
+      <Generated ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var source = File.ReadAllText(Original).Replace("\r\n", "\n");
+        void Change(string before, string after)
+        {
+            before = before.Replace("\r\n", "\n");
+            int i = source.IndexOf(before, StringComparison.Ordinal);
+            if (i < 0 || i != source.LastIndexOf(before, StringComparison.Ordinal))
+                throw new InvalidDataException("Review the sender adapter. Missing or duplicate anchor: " + before);
+            source = source.Replace(before, after.Replace("\r\n", "\n"));
+        }
+        Change("public sealed class ShareSender\n", "public sealed partial class ShareSender\n");
+        Change("_currentSent = 0;", "_currentSent = 0;\n        ResetReceipt();");
+        Change("var file = await TcpChannel.ConnectAsync(fileIp,", "using var file = await TcpChannel.ConnectAsync(fileIp,");
+        Change("catch (OperationCanceledException) when (_peerCancelled)",
+              @"catch (Exception ex) when (IsFinalDisconnect(ex, ct))
+        {
+            return MissingReceipt(timer.Elapsed);
+        }
+        catch (OperationCanceledException) when (_peerCancelled)");
+        Change(@"if (_controlClosed) throw new ProtocolException(""对方关闭了控制通道"");
+
+                var frame = await file.TryReadDfileAsync(TimeSpan.FromMilliseconds(20), ct).ConfigureAwait(false);",
+              @"var frame = await ReadReplyAsync(file, written == total && batch[^1] == collected.Files[^1], ct).ConfigureAwait(false);");
+        Change(@"foreach (var id in ReadIds(inner)) done.Add(id);
+                        var ack = Wire.DfilePacket(7, 0, 0, header.Transaction, Array.Empty<byte>());
+                        await file.WriteAsync(Wire.DfileSealControl(_fileKey, ack, cipher, UnixMicros()),
+                            TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+                        lastActivity = DateTimeOffset.UtcNow;
+                        if (done.Count >= batch.Length)
+                        {
+                            for (var i = 0; i < 3; i++)
+                            {
+                                await file.WriteAsync(Wire.DfileSealControl(_fileKey, ack, cipher, UnixMicros()),
+                                    TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                                await Task.Delay(15, ct).ConfigureAwait(false);
+                            }
+                            goto BatchDone;
+                        }",
+              @"if (header.Transaction != trans) break;
+                        if (await ConfirmAsync(file, cipher, trans, inner, batch, sent, done, ct).ConfigureAwait(false))
+                            goto BatchDone;
+                        lastActivity = DateTimeOffset.UtcNow;");
+        Directory.CreateDirectory(Path.GetDirectoryName(Generated));
+        if (!File.Exists(Generated) || File.ReadAllText(Generated) != source)
+            File.WriteAllText(Generated, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="PrepareHarmonyWinSender" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <HarmonyWinSenderSource Condition="'$(HarmonyWinSenderSource)' == ''">$(MSBuildThisFileDirectory)../upstream/src/LumiShare.Core/Transfer/ShareSender.cs</HarmonyWinSenderSource>
+      <_SenderSource>$([System.IO.Path]::GetFullPath('$(HarmonyWinSenderSource)'))</_SenderSource>
+      <_SenderCopy>$(IntermediateOutputPath)SenderCompletion/ShareSender.cs</_SenderCopy>
+    </PropertyGroup>
+    <GenerateHarmonyWinSender Original="$(_SenderSource)" Generated="$(_SenderCopy)" />
+    <ItemGroup>
+      <Compile Remove="@(Compile->WithMetadataValue('FullPath', '$(_SenderSource)'))" />
+      <Compile Include="$(_SenderCopy)" />
+      <FileWrites Include="$(_SenderCopy)" />
+    </ItemGroup>
+  </Target>
+</Project>

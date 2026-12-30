@@ -67,7 +67,7 @@ internal sealed partial class Rows
                 DrawRemove();
                 width-=u(RemoveWidth);
             }
-            var status=t.Done?(t.Success?Teal:Error):Blue;
+            var status=!t.Done?Blue:t.Success?Teal:t.Unconfirmed?C("93600B"):Error;
             var pct=t.Total>0?Math.Clamp(t.Bytes/(double)t.Total,0,1):0;
             var label=Clean(t.Status)+(!t.Done&&t.Total>0?$"   {pct:P0}":"");
             var time=row.Time.ToString("HH:mm:ss");

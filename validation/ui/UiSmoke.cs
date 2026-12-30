@@ -318,6 +318,13 @@ internal static class UiSmoke
                 history.Clear(); // simulate a fresh list before restoring the on-disk journal
                 type.GetMethod("RestoreHistory", Private)!.Invoke(form, null);
             }
+            var uncertain = new Entry(new TransferEvent(false, "test", "7 个文件", "已发出，未收到确认",
+                100, 100, Done:true, Path:sent, Unconfirmed:true, ConfirmedFiles:6), DateTime.Now);
+            history.Add(uncertain);
+            Check(type.GetMethod("SaveHistory", Private)!.Invoke(form, [new[] { uncertain }]) is true,
+                "save history with a full-byte transfer missing a receipt");
+            Reload();
+            Check(history.Count == 0, "unconfirmed transfer never restored as successful");
             history.AddRange([outgoing, incoming, active]);
             var rows = history.Cast<Entry>().ToArray();
             Check(type.GetMethod("SaveHistory", Private)!.Invoke(form, [rows]) is true && File.Exists(journal),

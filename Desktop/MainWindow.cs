@@ -240,12 +240,12 @@ internal sealed partial class MainWindow : Form
     internal void AddFiles(string[] paths)
     {
         if(paths.Length==0)return;
-        var valid=ShellIntegration.ParseFiles(paths);
+        var valid=ShellIntegration.ParseFiles(paths,out var issue);
         var known=files.Items.Cast<Pick>().Select(x=>x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         try{
             foreach(var path in valid)
                 if(known.Add(path)) files.Items.Add(new Pick(path,new FileInfo(path).Length));
-            if(valid.Length==0)Warn("请选择本地文件。文件夹、链接和网络路径无法直接发送。");
+            if(issue!=null)Warn(valid.Length==0?issue:"部分文件未添加。"+issue);
         } catch(Exception ex){Warn(ex.Message);}
         SyncFiles();
     }

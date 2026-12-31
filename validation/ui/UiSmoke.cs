@@ -26,7 +26,7 @@ internal static class UiSmoke
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         DpiTests.Run(Check);
-        string[] paths = Directory.GetFiles(args.Single(), "HarmonyWin-*").Order().ToArray();
+        string[] paths = Directory.GetFiles(args[0], "HarmonyWin-*").Order().ToArray();
         Check(paths.Select(Path.GetExtension).SequenceEqual([".jpg", ".mp4", ".zip"]), "fixture types");
         Type type = typeof(MainWindow);
         using var form = new MainWindow();
@@ -52,8 +52,13 @@ internal static class UiSmoke
 
         // Pretend the service is ready, to test selection independently of startup.
         Set("ready", true);
-        var data = new DataObject(DataFormats.FileDrop, paths);
-        void Drop(Control target)
+        Check(ShellIntegration.ParseFiles([@"\\?\" + paths[0],paths[0]]).SequenceEqual(paths[..1]),
+            "extended local drive path accepted and deduplicated");
+        Check(ShellIntegration.ParseFiles([@"\\?\UNC\host\share\a.txt", @"\\host\share\a.txt",
+            @"\\.\C:\a.txt", paths[0]+":stream"]).Length == 0, "reject network, device and stream paths");
+        Check(ShellIntegration.ParseFiles([Path.GetDirectoryName(paths[0])!,paths[0]],out var issue)
+            .SequenceEqual(paths[..1]) && issue?.Contains("文件夹")==true, "mixed drop retains local file and reports directory");
+        void Drop(Control target, IDataObject data)
         {
             Check(target.AllowDrop, $"{target.GetType().Name} accepts drops");
             var e = new DragEventArgs(data, 1, 1, 1, DragDropEffects.Copy, DragDropEffects.None);
@@ -61,11 +66,20 @@ internal static class UiSmoke
             Check(e.Effect == DragDropEffects.Copy, "DragEnter negotiated copy");
             typeof(Control).GetMethod("OnDragDrop", Private)!.Invoke(target, [e]);
         }
-        Drop(drop);
+        var first = paths[0];
+        if (args.Length == 2)
+        {
+            first = Path.Combine(args[1], Path.GetFileName(first));
+            Check(ShellIntegration.ParseFiles([first,paths[0]]).SequenceEqual(paths[..1]),
+                "junction and direct path resolve to a single local file");
+        }
+        Drop(drop, ShellDrop.Create([first]));
         string[] Listed() => files.Items.Cast<Pick>().Select(f=>f.Path).ToArray();
-        Check(Listed().SequenceEqual(paths), "DragDrop added original image, video and archive in order");
-        Drop(files);
-        Drop(form);
+        Check(Listed().SequenceEqual(paths[..1]), "Windows shell drop onto empty selection");
+        Drop(files, ShellDrop.Create(paths[1..]));
+        Check(Listed().SequenceEqual(paths), "Windows shell drop appends video and archive in order");
+        Drop(files, new DataObject(DataFormats.FileDrop, paths));
+        Drop(form, ShellDrop.Create(paths));
         Check(Listed().SequenceEqual(paths), "duplicate drops did not duplicate files");
         Check(peers.SelectedIndex == -1 && !send.Enabled, "no device selected, send disabled");
         peers.Items.Add(new Peer{Id="local-test",Name="fixture",Ip="127.0.0.1",Kind=PeerKind.Phone,Accepts=true,Port=12345});

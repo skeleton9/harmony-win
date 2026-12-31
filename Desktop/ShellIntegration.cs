@@ -62,34 +62,64 @@ internal sealed class ShellIntegration : IDisposable
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
 
-    public static string[] ParseFiles(string[] args)
+    public static string[] ParseFiles(string[] args) => ParseFiles(args, out _);
+
+    // Inspect each directory before descending into it. Restart at the new
+    // drive after a junction, so a nested link cannot silently cross to a share.
+    static string LocalPath(string path)
     {
+        for (int hops = 0; hops <= 32; hops++)
+        {
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
+            if (path.Length < 4 || path.Length > 32767 || !char.IsAsciiLetter(path[0]) ||
+                path[1] != ':' || (path[2] != '\\' && path[2] != '/') || path.IndexOf(':', 2) >= 0)
+                throw new InvalidDataException("请选择带盘符的本地文件。暂不支持网络路径或虚拟文件。");
+
+            path = Path.GetFullPath(path);
+            if (new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom))
+                throw new InvalidDataException("无法从此驱动器添加文件，请先复制到本地磁盘。");
+
+            int i = path.IndexOf('\\', 3);
+            for (; i > 0; i = path.IndexOf('\\', i + 1))
+            {
+                var parent = new DirectoryInfo(path[..i]);
+                if (!parent.Attributes.HasFlag(FileAttributes.ReparsePoint) || parent.LinkTarget is not string target)
+                    continue;
+                if (!Path.IsPathFullyQualified(target))
+                    throw new InvalidDataException("请选择链接指向的实际目录中的文件。");
+                path = Path.Combine(target, path[(i + 1)..]);
+                break;
+            }
+            if (i < 0) return path;
+        }
+        throw new InvalidDataException("目录链接层级过多或存在循环，请从实际目录添加。");
+    }
+
+    internal static string[] ParseFiles(string[] args, out string? issue)
+    {
+        issue = null;
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var arg in args)
+        foreach (var raw in args)
         {
-            // Accept ordinary absolute local files only. No UNC, device namespaces,
-            // drive-relative names, alternate data streams or links through junctions.
-            if (string.IsNullOrWhiteSpace(arg) || arg.Length < 4 || arg.Length > 32767 ||
-                !char.IsAsciiLetter(arg[0]) || arg[1] != ':' || (arg[2] != '\\' && arg[2] != '/') ||
-                arg.IndexOf(':', 2) >= 0) continue;
             try
             {
-                var path = Path.GetFullPath(arg);
-                if (new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram or DriveType.CDRom)) continue;
-                var linked = false;
-                for (var i = path.IndexOf('\\', 3); i > 0; i = path.IndexOf('\\', i + 1))
-                {
-                    if ((File.GetAttributes(path[..i]) & FileAttributes.ReparsePoint) == 0) continue;
-                    linked = true;
-                    break;
-                }
-                if (!linked && File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 && seen.Add(path))
-                    result.Add(path);
+                var path = LocalPath(raw ?? "");
+                var attributes = File.GetAttributes(path);
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    issue ??= "暂不支持直接发送文件夹。请选中文件夹里的文件，或先压缩文件夹。";
+                else if (attributes.HasFlag(FileAttributes.ReparsePoint) && new FileInfo(path).LinkTarget != null)
+                    issue ??= "无法直接添加链接文件，请选择原文件。";
+                else if (attributes.HasFlag(FileAttributes.Offline))
+                    issue ??= "文件尚未下载到本机，请先在资源管理器中下载。";
+                else if (seen.Add(path)) result.Add(path);
             }
+            catch (InvalidDataException ex) { issue ??= ex.Message; }
             catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
             {
-                // An inaccessible item must not prevent the rest of the selection from opening.
+                issue ??= ex is UnauthorizedAccessException ? "没有权限访问所选文件。" :
+                    ex is FileNotFoundException or DirectoryNotFoundException ? "找不到所选文件，请确认文件是否已移动。" :
+                    "无法访问所选文件，请确认文件路径和磁盘状态。";
             }
         }
         return result.ToArray();
